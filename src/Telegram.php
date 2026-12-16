@@ -63,7 +63,7 @@ class Telegram
     public function __construct(?string $token = null, $ch_error_id = null, array $default_options = [])
     {
         $this->token = $token;
-        $this->ch_error_id = $ch_error_id;
+        $this->ch_error_id = $ch_error_id !== null ? (string) $ch_error_id : null;
 
         $this->validate_options($default_options);
 
@@ -83,19 +83,19 @@ class Telegram
     private function validate_options(array $options): void
     {
         foreach ($options as $key => $val) {
-            if ($key == 'send_error') {
+            if ($key === 'send_error') {
                 if (!is_bool($val)) {
                     throw new InvalidArgumentException("Invalid send_error option.");
                 }
-            } elseif ($key == 'run_in_background') {
+            } elseif ($key === 'run_in_background') {
                 if (!is_bool($val)) {
                     throw new InvalidArgumentException("Invalid run_in_background option.");
                 }
-            } elseif ($key == 'multi') {
+            } elseif ($key === 'multi') {
                 if (!is_bool($val)) {
                     throw new InvalidArgumentException("Invalid multi option.");
                 }
-            } elseif ($key == 'return') {
+            } elseif ($key === 'return') {
                 if (
                     !in_array($val, [
                         'result_array',
@@ -103,7 +103,7 @@ class Telegram
                         'response',
                         'response_array',
                         'response_object',
-                    ])
+                    ], true)
                 ) {
                     throw new InvalidArgumentException("Invalid return option.");
                 }
@@ -132,12 +132,13 @@ class Telegram
      */
     public function getBotId()
     {
-        if (empty($this->token)) {
+        if (empty($this->token) || strpos($this->token, ':') === false) {
             return false;
         }
 
-        $tmp = explode(':', $this->token);
-        return $tmp[0];
+        $tmp = explode(':', $this->token, 2);
+
+        return $tmp[0] !== '' ? $tmp[0] : false;
     }
 
     /**
@@ -148,10 +149,11 @@ class Telegram
     public function parseUpdate(?array $update = null)
     {
         if (empty($update)) {
-            $update = json_decode(file_get_contents('php://input'), true);
+            $raw = file_get_contents('php://input');
+            $update = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
         }
 
-        if (empty($update)) {
+        if (!is_array($update) || empty($update)) {
             return false;
         }
 
@@ -3411,22 +3413,30 @@ class Telegram
                         $this->send_error($error_message);
                     }
 
-                    if ($options['return'] == 'response_array') {
+                    if ($options['return'] === 'response_array') {
                         $response = json_decode($response, true);
-                    } elseif ($options['return'] == 'response_object') {
+                    } elseif ($options['return'] === 'response_object') {
                         $response = json_decode($response);
-                    } elseif ($options['return'] == 'result_object') {
+                    } elseif ($options['return'] === 'result_object') {
                         $response_object = json_decode($response);
 
-                        if (!$response_object || !$response_object->ok || empty($response_object->result)) {
+                        if (
+                            !is_object($response_object)
+                            || empty($response_object->ok)
+                            || !property_exists($response_object, 'result')
+                        ) {
                             $response = false;
                         } else {
                             $response = $response_object->result;
                         }
-                    } elseif ($options['return'] == 'result_array') {
+                    } elseif ($options['return'] === 'result_array') {
                         $response_array = json_decode($response, true);
 
-                        if (!$response_array || !$response_array['ok'] || empty($response_array['result'])) {
+                        if (
+                            !is_array($response_array)
+                            || empty($response_array['ok'])
+                            || !array_key_exists('result', $response_array)
+                        ) {
                             $response = false;
                         } else {
                             $response = $response_array['result'];
@@ -3589,21 +3599,48 @@ class Telegram
      */
     public function send_error(string $error_message, ?int $error_code = null): bool
     {
-        if ($error_code != null) {
+        if ($error_code !== null) {
             $error_message .= "\nCode: {$error_code}";
         }
 
-        if ($this->update_from_chat != null) {
+        $error_message = self::truncate_text($error_message, 4096);
+
+        if ($this->update_from_chat !== null) {
             $this->sendMessage(["chat_id" => $this->update_from_chat, 'text' => $error_message], ['send_error' => false]);
-        } elseif ($this->update_from != null) {
+        } elseif ($this->update_from !== null) {
             $this->sendMessage(["chat_id" => $this->update_from, 'text' => $error_message], ['send_error' => false]);
         }
 
-        if ($this->ch_error_id != null && $this->ch_error_id != $this->update_from_chat && $this->ch_error_id != $this->update_from) {
+        if ($this->ch_error_id !== null && $this->ch_error_id != $this->update_from_chat && $this->ch_error_id != $this->update_from) {
             $this->sendMessage(["chat_id" => $this->ch_error_id, 'text' => $error_message], ['send_error' => false]);
         }
 
         return true;
+    }
+
+    /**
+     * Truncate text safely to a maximum character length.
+     *
+     * @param string $text
+     * @param int $max_length
+     *
+     * @return string
+     */
+    private static function truncate_text(string $text, int $max_length): string
+    {
+        if (function_exists('mb_strlen') && function_exists('mb_substr')) {
+            if (mb_strlen($text, 'UTF-8') <= $max_length) {
+                return $text;
+            }
+
+            return mb_substr($text, 0, $max_length, 'UTF-8');
+        }
+
+        if (strlen($text) <= $max_length) {
+            return $text;
+        }
+
+        return substr($text, 0, $max_length);
     }
 
     /**
