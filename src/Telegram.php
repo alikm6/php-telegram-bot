@@ -11,8 +11,8 @@ use InvalidArgumentException;
 /**
  * Class representing a Telegram Bot API client.
  *
- * Class Version: 1.4.101
- * Telegram API Version: 10.1
+ * Class Version: 1.5.105
+ * Telegram API Version: 10.5
  *
  * @package TelegramBot
  */
@@ -28,6 +28,7 @@ class Telegram
         'send_error' => true,
         'run_in_background' => false,
         'return' => 'result_array', //result_array, result_object, response, response_array, response_object
+        'multi' => false,
     ];
 
     private MultiCurl $MultiCurl;
@@ -47,6 +48,7 @@ class Telegram
      *      - 'response': The raw response from the Telegram API will be returned as a string.
      *      - 'response_array': The raw response from the Telegram API will be returned as an associative array.
      *      - 'response_object': The raw response from the Telegram API will be returned as an object.
+     *    - multi (bool): If set to true, $parameters is explicitly treated as a batch of multiple requests (allows custom string keys).
      */
     public function __construct(?string $token = null, $ch_error_id = null, array $default_options = [])
     {
@@ -79,10 +81,13 @@ class Telegram
                 if (!is_bool($val)) {
                     throw new InvalidArgumentException("Invalid run_in_background option.");
                 }
+            } elseif ($key == 'multi') {
+                if (!is_bool($val)) {
+                    throw new InvalidArgumentException("Invalid multi option.");
+                }
             } elseif ($key == 'return') {
                 if (
                     !in_array($val, [
-                        'result_array',
                         'result_array',
                         'result_object',
                         'response',
@@ -140,40 +145,84 @@ class Telegram
             return false;
         }
 
+        $this->update_from = null;
+        $this->update_from_chat = null;
+
         if (!empty($update['message'])) {
-            $this->update_from_chat = $update['message']['chat']['id'];
-            $this->update_from = $update['message']['from']['id'];
+            $this->update_from_chat = isset($update['message']['chat']['id']) ? (string)$update['message']['chat']['id'] : null;
+            $this->update_from = isset($update['message']['from']['id']) ? (string)$update['message']['from']['id'] : null;
         } elseif (!empty($update['edited_message'])) {
-            $this->update_from_chat = $update['edited_message']['chat']['id'];
-            $this->update_from = $update['edited_message']['from']['id'];
+            $this->update_from_chat = isset($update['edited_message']['chat']['id']) ? (string)$update['edited_message']['chat']['id'] : null;
+            $this->update_from = isset($update['edited_message']['from']['id']) ? (string)$update['edited_message']['from']['id'] : null;
         } elseif (!empty($update['channel_post'])) {
-            $this->update_from_chat = $update['channel_post']['chat']['id'];
+            $this->update_from_chat = isset($update['channel_post']['chat']['id']) ? (string)$update['channel_post']['chat']['id'] : null;
         } elseif (!empty($update['edited_channel_post'])) {
-            $this->update_from_chat = $update['edited_channel_post']['chat']['id'];
+            $this->update_from_chat = isset($update['edited_channel_post']['chat']['id']) ? (string)$update['edited_channel_post']['chat']['id'] : null;
+        } elseif (!empty($update['business_connection'])) {
+            $this->update_from_chat = isset($update['business_connection']['user_chat_id']) ? (string)$update['business_connection']['user_chat_id'] : null;
+            $this->update_from = isset($update['business_connection']['user']['id']) ? (string)$update['business_connection']['user']['id'] : null;
+        } elseif (!empty($update['business_message'])) {
+            $this->update_from_chat = isset($update['business_message']['chat']['id']) ? (string)$update['business_message']['chat']['id'] : null;
+            $this->update_from = isset($update['business_message']['from']['id']) ? (string)$update['business_message']['from']['id'] : null;
+        } elseif (!empty($update['edited_business_message'])) {
+            $this->update_from_chat = isset($update['edited_business_message']['chat']['id']) ? (string)$update['edited_business_message']['chat']['id'] : null;
+            $this->update_from = isset($update['edited_business_message']['from']['id']) ? (string)$update['edited_business_message']['from']['id'] : null;
+        } elseif (!empty($update['deleted_business_messages'])) {
+            $this->update_from_chat = isset($update['deleted_business_messages']['chat']['id']) ? (string)$update['deleted_business_messages']['chat']['id'] : null;
+        } elseif (!empty($update['guest_message'])) {
+            $this->update_from_chat = isset($update['guest_message']['chat']['id']) ? (string)$update['guest_message']['chat']['id'] : null;
+            $this->update_from = isset($update['guest_message']['from']['id']) ? (string)$update['guest_message']['from']['id'] : null;
+        } elseif (!empty($update['message_reaction'])) {
+            $this->update_from_chat = isset($update['message_reaction']['chat']['id']) ? (string)$update['message_reaction']['chat']['id'] : null;
+            $this->update_from = isset($update['message_reaction']['user']['id']) ? (string)$update['message_reaction']['user']['id'] : null;
+        } elseif (!empty($update['message_reaction_count'])) {
+            $this->update_from_chat = isset($update['message_reaction_count']['chat']['id']) ? (string)$update['message_reaction_count']['chat']['id'] : null;
         } elseif (!empty($update['inline_query'])) {
-            $this->update_from = $update['inline_query']['from']['id'];
+            $this->update_from = isset($update['inline_query']['from']['id']) ? (string)$update['inline_query']['from']['id'] : null;
         } elseif (!empty($update['chosen_inline_result'])) {
-            $this->update_from = $update['chosen_inline_result']['from']['id'];
+            $this->update_from = isset($update['chosen_inline_result']['from']['id']) ? (string)$update['chosen_inline_result']['from']['id'] : null;
         } elseif (!empty($update['callback_query'])) {
-            if (!empty($update['callback_query']['message'])) {
-                $this->update_from_chat = $update['callback_query']['message']['chat']['id'];
+            if (isset($update['callback_query']['message']['chat']['id'])) {
+                $this->update_from_chat = (string)$update['callback_query']['message']['chat']['id'];
             }
-            $this->update_from = $update['callback_query']['from']['id'];
+            $this->update_from = isset($update['callback_query']['from']['id']) ? (string)$update['callback_query']['from']['id'] : null;
+        } elseif (!empty($update['widget_query'])) {
+            if (isset($update['widget_query']['chat']['id'])) {
+                $this->update_from_chat = (string)$update['widget_query']['chat']['id'];
+            }
+            $this->update_from = isset($update['widget_query']['from']['id']) ? (string)$update['widget_query']['from']['id'] : null;
+        } elseif (!empty($update['shared_widget_query'])) {
+            $this->update_from = isset($update['shared_widget_query']['from']['id']) ? (string)$update['shared_widget_query']['from']['id'] : null;
         } elseif (!empty($update['shipping_query'])) {
-            $this->update_from = $update['shipping_query']['from']['id'];
+            $this->update_from = isset($update['shipping_query']['from']['id']) ? (string)$update['shipping_query']['from']['id'] : null;
         } elseif (!empty($update['pre_checkout_query'])) {
-            $this->update_from = $update['pre_checkout_query']['from']['id'];
+            $this->update_from = isset($update['pre_checkout_query']['from']['id']) ? (string)$update['pre_checkout_query']['from']['id'] : null;
+        } elseif (!empty($update['purchased_paid_media'])) {
+            $this->update_from = isset($update['purchased_paid_media']['from']['id']) ? (string)$update['purchased_paid_media']['from']['id'] : null;
         } elseif (!empty($update['poll_answer'])) {
-            $this->update_from = $update['poll_answer']['user']['id'];
+            $this->update_from_chat = isset($update['poll_answer']['voter_chat']['id']) ? (string)$update['poll_answer']['voter_chat']['id'] : null;
+            $this->update_from = isset($update['poll_answer']['user']['id']) ? (string)$update['poll_answer']['user']['id'] : null;
         } elseif (!empty($update['my_chat_member'])) {
-            $this->update_from_chat = $update['my_chat_member']['chat']['id'];
-            $this->update_from = $update['my_chat_member']['from']['id'];
+            $this->update_from_chat = isset($update['my_chat_member']['chat']['id']) ? (string)$update['my_chat_member']['chat']['id'] : null;
+            $this->update_from = isset($update['my_chat_member']['from']['id']) ? (string)$update['my_chat_member']['from']['id'] : null;
         } elseif (!empty($update['chat_member'])) {
-            $this->update_from_chat = $update['chat_member']['chat']['id'];
-            $this->update_from = $update['chat_member']['from']['id'];
+            $this->update_from_chat = isset($update['chat_member']['chat']['id']) ? (string)$update['chat_member']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_member']['from']['id']) ? (string)$update['chat_member']['from']['id'] : null;
         } elseif (!empty($update['chat_join_request'])) {
-            $this->update_from_chat = $update['chat_join_request']['chat']['id'];
-            $this->update_from = $update['chat_join_request']['from']['id'];
+            $this->update_from_chat = isset($update['chat_join_request']['chat']['id']) ? (string)$update['chat_join_request']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_join_request']['from']['id']) ? (string)$update['chat_join_request']['from']['id'] : null;
+        } elseif (!empty($update['chat_boost'])) {
+            $this->update_from_chat = isset($update['chat_boost']['chat']['id']) ? (string)$update['chat_boost']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_boost']['boost']['source']['user']['id']) ? (string)$update['chat_boost']['boost']['source']['user']['id'] : null;
+        } elseif (!empty($update['removed_chat_boost'])) {
+            $this->update_from_chat = isset($update['removed_chat_boost']['chat']['id']) ? (string)$update['removed_chat_boost']['chat']['id'] : null;
+            $this->update_from = isset($update['removed_chat_boost']['source']['user']['id']) ? (string)$update['removed_chat_boost']['source']['user']['id'] : null;
+        } elseif (!empty($update['managed_bot'])) {
+            $this->update_from = isset($update['managed_bot']['user']['id']) ? (string)$update['managed_bot']['user']['id'] : null;
+        } elseif (!empty($update['subscription'])) {
+            $this->update_from = isset($update['subscription']['user']['id']) ? (string)$update['subscription']['user']['id'] : null;
+        } elseif (!empty($update['stopped_message_generation'])) {
+            $this->update_from_chat = isset($update['stopped_message_generation']['chat']['id']) ? (string)$update['stopped_message_generation']['chat']['id'] : null;
         }
 
         return $update;
@@ -497,6 +546,38 @@ class Telegram
     public function sendVideoNote(array $parameters = [], array $options = [])
     {
         return $this->sendMethod('sendVideoNote', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#sendwidget
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function sendWidget(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('sendWidget', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#sendsharedwidget
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function sendSharedWidget(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('sendSharedWidget', $parameters, $options);
     }
 
     /**
@@ -1236,6 +1317,22 @@ class Telegram
     }
 
     /**
+     * More information: https://core.telegram.org/bots/api#getchatsharethemebackdrops
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function getChatShareThemeBackdrops(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('getChatShareThemeBackdrops', $parameters, $options);
+    }
+
+    /**
      * More information: https://core.telegram.org/bots/api#getuserpersonalchatmessages
      *
      * @param array $parameters An associative array of parameters to pass to the API method.
@@ -1508,6 +1605,22 @@ class Telegram
     }
 
     /**
+     * More information: https://core.telegram.org/bots/api#answerwidgetquery
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function answerWidgetQuery(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('answerWidgetQuery', $parameters, $options);
+    }
+
+    /**
      * More information: https://core.telegram.org/bots/api#answerguestquery
      *
      * @param array $parameters An associative array of parameters to pass to the API method.
@@ -1617,6 +1730,22 @@ class Telegram
     public function setManagedBotAccessSettings(array $parameters = [], array $options = [])
     {
         return $this->sendMethod('setManagedBotAccessSettings', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#setmysettings
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function setMySettings(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('setMySettings', $parameters, $options);
     }
 
     /**
@@ -2180,6 +2309,22 @@ class Telegram
     }
 
     /**
+     * More information: https://core.telegram.org/bots/api#getuniquegift
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function getUniqueGift(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('getUniqueGift', $parameters, $options);
+    }
+
+    /**
      * More information: https://core.telegram.org/bots/api#convertgifttostars
      *
      * @param array $parameters An associative array of parameters to pass to the API method.
@@ -2225,6 +2370,22 @@ class Telegram
     public function transferGift(array $parameters = [], array $options = [])
     {
         return $this->sendMethod('transferGift', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#deletebusinessaccountgift
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function deleteBusinessAccountGift(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('deleteBusinessAccountGift', $parameters, $options);
     }
 
     /**
@@ -2436,6 +2597,38 @@ class Telegram
     }
 
     /**
+     * More information: https://core.telegram.org/bots/api#editmessagewidgetdata
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editMessageWidgetData(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editMessageWidgetData', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#editsharedwidgetdata
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editSharedWidgetData(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editSharedWidgetData', $parameters, $options);
+    }
+
+    /**
      * More information: https://core.telegram.org/bots/api#editmessagereplymarkup
      *
      * @param array $parameters An associative array of parameters to pass to the API method.
@@ -2465,6 +2658,70 @@ class Telegram
     public function stopPoll(array $parameters = [], array $options = [])
     {
         return $this->sendMethod('stopPoll', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#editephemeralmessagetext
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editEphemeralMessageText(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editEphemeralMessageText', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#editephemeralmessagemedia
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editEphemeralMessageMedia(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editEphemeralMessageMedia', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#editephemeralmessagecaption
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editEphemeralMessageCaption(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editEphemeralMessageCaption', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#editephemeralmessagereplymarkup
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function editEphemeralMessageReplyMarkup(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('editEphemeralMessageReplyMarkup', $parameters, $options);
     }
 
     /**
@@ -2529,6 +2786,22 @@ class Telegram
     public function deleteMessages(array $parameters = [], array $options = [])
     {
         return $this->sendMethod('deleteMessages', $parameters, $options);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#deleteephemeralmessage
+     *
+     * @param array $parameters An associative array of parameters to pass to the API method.
+     * @param array $options An array of options for this specific API request.
+     *  $options can contain the same keys as $default_options.
+     *
+     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     *
+     * @throws ErrorException
+     */
+    public function deleteEphemeralMessage(array $parameters = [], array $options = [])
+    {
+        return $this->sendMethod('deleteEphemeralMessage', $parameters, $options);
     }
 
     /**
@@ -3085,22 +3358,20 @@ class Telegram
 
         $main_url = "https://api.telegram.org/bot{$this->token}/{$method_name}";
 
-        if ($this->count_dim($parameters) == 1) {
-            $is_multi = false;
-        } elseif ($this->count_dim($parameters) == 2) {
-            $is_multi = true;
-        } else {
-            throw new ErrorException("Invalid parameters.");
+        $is_multi = $this->is_multi_request($parameters, (bool)$options['multi']);
+
+        if ($is_multi && empty($parameters)) {
+            return [];
         }
 
         if (!$options['run_in_background']) {
             $requests = [];
 
             if (!$is_multi) {
-                $requests[] = $this->MultiCurl->addPost($main_url, $parameters);
+                $requests[] = $this->MultiCurl->addPost($main_url, $this->normalize_parameters($parameters));
             } else {
                 foreach ($parameters as $key => $p) {
-                    $requests[$key] = $this->MultiCurl->addPost($main_url, $p);
+                    $requests[$key] = $this->MultiCurl->addPost($main_url, $this->normalize_parameters($p));
                 }
             }
 
@@ -3163,11 +3434,11 @@ class Telegram
             }
         } else {
             if (!$is_multi) {
-                return $this->run_url_in_background($main_url, $parameters, null, $this->timeout);
+                return $this->run_url_in_background($main_url, $this->normalize_parameters($parameters), null, $this->timeout);
             } else {
                 $response = [];
                 foreach ($parameters as $key => $p) {
-                    $response[$key] = $this->run_url_in_background($main_url, $p, null, $this->timeout);
+                    $response[$key] = $this->run_url_in_background($main_url, $this->normalize_parameters($p), null, $this->timeout);
                 }
                 return $response;
             }
@@ -3183,11 +3454,30 @@ class Telegram
      */
     public static function replyKeyboardMarkup(array $parameters): string
     {
-        return json_encode($parameters);
+        return self::encode_json($parameters);
     }
 
     /**
-     * More information https://core.telegram.org/bots/api#replykeyboardremove
+     * More information: https://core.telegram.org/bots/api#inlinekeyboardmarkup
+     *
+     * Accepts either a full InlineKeyboardMarkup array (e.g. ['inline_keyboard' => [...], 'force_reply' => true])
+     * or an array of button rows directly.
+     *
+     * @param array $parameters
+     *
+     * @return string
+     */
+    public static function inlineKeyboardMarkup(array $parameters): string
+    {
+        if (!array_key_exists('inline_keyboard', $parameters)) {
+            $parameters = ['inline_keyboard' => $parameters];
+        }
+
+        return self::encode_json($parameters);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#replykeyboardremove
      *
      * @param array $parameters
      *
@@ -3195,7 +3485,7 @@ class Telegram
      */
     public static function replyKeyboardRemove(array $parameters = []): string
     {
-        return json_encode(array_merge(['remove_keyboard' => true, 'selective' => false], $parameters));
+        return self::encode_json(array_merge(['remove_keyboard' => true, 'selective' => false], $parameters));
     }
 
     /**
@@ -3207,7 +3497,31 @@ class Telegram
      */
     public static function forceReply(array $parameters = []): string
     {
-        return json_encode(array_merge(['force_reply' => true, 'selective' => false], $parameters));
+        return self::encode_json(array_merge(['force_reply' => true, 'selective' => false], $parameters));
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#replyparameters
+     *
+     * @param array $parameters
+     *
+     * @return string
+     */
+    public static function replyParameters(array $parameters): string
+    {
+        return self::encode_json($parameters);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#linkpreviewoptions
+     *
+     * @param array $parameters
+     *
+     * @return string
+     */
+    public static function linkPreviewOptions(array $parameters = []): string
+    {
+        return self::encode_json($parameters);
     }
 
     /**
@@ -3217,7 +3531,41 @@ class Telegram
      */
     public static function disableLinkPreview(): string
     {
-        return json_encode(['is_disabled' => true]);
+        return self::linkPreviewOptions(['is_disabled' => true]);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#ephemeralmessageparameters
+     *
+     * @param array $parameters
+     *
+     * @return string
+     */
+    public static function ephemeralMessageParameters(array $parameters): string
+    {
+        return self::encode_json($parameters);
+    }
+
+    /**
+     * More information: https://core.telegram.org/bots/api#inputrichmessage
+     *
+     * @param array $parameters
+     *
+     * @return string
+     */
+    public static function inputRichMessage(array $parameters): string
+    {
+        return self::encode_json($parameters);
+    }
+
+    /**
+     * @param array $data
+     *
+     * @return string
+     */
+    private static function encode_json(array $data): string
+    {
+        return (string)json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
 
@@ -3249,17 +3597,88 @@ class Telegram
     }
 
     /**
-     * @param array $array
+     * Determine whether $parameters represents a multi-request batch.
      *
-     * @return int
+     * @param array $parameters
+     * @param bool $explicit_multi
+     *
+     * @return bool
+     *
+     * @throws ErrorException
      */
-    private function count_dim(array $array): int
+    private function is_multi_request(array $parameters, bool $explicit_multi = false): bool
     {
-        if (is_array(reset($array))) {
-            return $this->count_dim(reset($array)) + 1;
+        if ($explicit_multi) {
+            foreach ($parameters as $item) {
+                if (!is_array($item)) {
+                    throw new ErrorException("Invalid parameters.");
+                }
+            }
+
+            return true;
         }
 
-        return 1;
+        if (empty($parameters) || !$this->is_list_array($parameters)) {
+            return false;
+        }
+
+        foreach ($parameters as $item) {
+            if (!is_array($item)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * PHP 7.4-compatible check for whether an array is a 0-indexed sequential list.
+     *
+     * @param array $array
+     *
+     * @return bool
+     */
+    private function is_list_array(array $array): bool
+    {
+        if (function_exists('array_is_list')) {
+            return array_is_list($array);
+        }
+
+        $expected_key = 0;
+        foreach ($array as $key => $_) {
+            if ($key !== $expected_key) {
+                return false;
+            }
+            $expected_key++;
+        }
+
+        return true;
+    }
+
+    /**
+     * Normalize request parameters: drop null values and JSON-encode array values.
+     *
+     * @param array $parameters
+     *
+     * @return array
+     */
+    private function normalize_parameters(array $parameters): array
+    {
+        $normalized = [];
+
+        foreach ($parameters as $key => $value) {
+            if ($value === null) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                $normalized[$key] = self::encode_json($value);
+            } else {
+                $normalized[$key] = $value;
+            }
+        }
+
+        return $normalized;
     }
 
     /**

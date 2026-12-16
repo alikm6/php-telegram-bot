@@ -1,6 +1,6 @@
 # PHP Telegram Bot API
 
-This is a simple PHP package that provides an easy-to-use interface for the Telegram Bot API (https://core.telegram.org/bots). It is compliant with the June 11, 2026 Telegram Bot API update (version 10.1) and supports sending multiple requests at once.
+This is a simple PHP package that provides an easy-to-use interface for the Telegram Bot API (https://core.telegram.org/bots). It is compliant with the November 22, 2026 Telegram Bot API update (version 10.5) and supports sending multiple requests at once.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ To use PHP Telegram Bot API, you need the following:
 To install the package, use Composer:
 
 ```console
-composer require alikm6/php-telegram-bot:v1.4.101
+composer require alikm6/php-telegram-bot:v1.5.105
 ```
 
 If you encounter error `it does not match your minimum-stability` during installation, run the following commands and try again:
@@ -60,6 +60,8 @@ $m = $tg->sendMessage([
 
 See https://core.telegram.org/bots/api for more information about available methods.
 
+Nested array parameters (such as `reply_markup`, `reply_parameters`, `ephemeral_message_parameters`, `rich_message`, `permissions`, `commands`, etc.) are automatically JSON-encoded before being sent, so you can pass either raw PHP arrays or pre-encoded JSON strings.
+
 Each method can receive an optional array of options for API requests:
 
 ```php
@@ -67,6 +69,7 @@ $options = [
     'send_error' => true,  // If set to true, errors will be sent to the specified chat ID as a Telegram message.
     'run_in_background' => false,  // If set to true, requests will be processed in the background and responses will not be returned to the caller.
     'return' => 'result_array',  // The type of result to return from API requests.
+    'multi' => false,  // Set to true to explicitly send a batch of multiple requests (allows custom string keys).
 ];
 ```
 
@@ -82,7 +85,7 @@ If `$options` is not set, then the default options will be applied.
 
 ### Sending Requests Simultaneously
 
-To send several requests simultaneously, you can pass an array of requests to the method:
+To send several requests simultaneously, you can pass a list of requests to the method:
 
 ```php
 $ms = $tg->sendMessage([
@@ -95,6 +98,35 @@ $ms = $tg->sendMessage([
      ]
 ]);
 ```
+
+If you want custom string keys in the returned responses array, pass `'multi' => true` in `$options`:
+
+```php
+$ms = $tg->sendMessage([
+     'first' => [
+          'chat_id' => 1233456,
+          'text' => "Message 1"
+     ],
+     'second' => [
+          'chat_id' => 654321,
+          'text' => "Message 2"
+     ]
+], ['multi' => true]);
+```
+
+### Static Helpers
+
+Helper methods are available for building common JSON-encoded Telegram objects:
+
+- `Telegram::replyKeyboardMarkup(array $parameters)`
+- `Telegram::inlineKeyboardMarkup(array $parameters)`
+- `Telegram::replyKeyboardRemove(array $parameters = [])`
+- `Telegram::forceReply(array $parameters = [])`
+- `Telegram::replyParameters(array $parameters)`
+- `Telegram::linkPreviewOptions(array $parameters = [])`
+- `Telegram::disableLinkPreview()`
+- `Telegram::ephemeralMessageParameters(array $parameters)`
+- `Telegram::inputRichMessage(array $parameters)`
 
 ## License
 
