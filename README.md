@@ -6,7 +6,7 @@ This is a simple PHP package that provides an easy-to-use interface for the Tele
 
 To use PHP Telegram Bot API, you need the following:
 
-- PHP 7.4 or higher
+- PHP 7.4 or higher (64-bit PHP required for 64-bit Telegram user and chat IDs)
 - MultiCurl and exec must be enabled in PHP
 - Composer
 
@@ -15,7 +15,7 @@ To use PHP Telegram Bot API, you need the following:
 To install the package, use Composer:
 
 ```console
-composer require alikm6/php-telegram-bot:v1.5.105
+composer require alikm6/php-telegram-bot:^1.6.105
 ```
 
 If you encounter error `it does not match your minimum-stability` during installation, run the following commands and try again:
@@ -38,6 +38,7 @@ If you have set up a webhook for your bot, you can receive the information sent 
 
 ```php
 $update = $tg->parseUpdate();
+// $tg->update_from (?int), $tg->update_from_chat (?int), $tg->getBotId() (?int)
 ```
 
 For more security, if you want to process only requests sent from Telegram servers and reject other requests with HTTP `403 Forbidden`:
