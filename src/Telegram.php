@@ -7,7 +7,6 @@ use CURLFile;
 use ErrorException;
 use InvalidArgumentException;
 
-
 /**
  * Class representing a Telegram Bot API client.
  *
@@ -22,7 +21,8 @@ class Telegram
 
     private ?string $token;
     private ?string $ch_error_id;
-    public ?string $update_from = null, $update_from_chat = null;
+    public ?string $update_from = null;
+    public ?string $update_from_chat = null;
 
     private array $default_options = [
         'send_error' => true,
@@ -149,80 +149,80 @@ class Telegram
         $this->update_from_chat = null;
 
         if (!empty($update['message'])) {
-            $this->update_from_chat = isset($update['message']['chat']['id']) ? (string)$update['message']['chat']['id'] : null;
-            $this->update_from = isset($update['message']['from']['id']) ? (string)$update['message']['from']['id'] : null;
+            $this->update_from_chat = isset($update['message']['chat']['id']) ? (string) $update['message']['chat']['id'] : null;
+            $this->update_from = isset($update['message']['from']['id']) ? (string) $update['message']['from']['id'] : null;
         } elseif (!empty($update['edited_message'])) {
-            $this->update_from_chat = isset($update['edited_message']['chat']['id']) ? (string)$update['edited_message']['chat']['id'] : null;
-            $this->update_from = isset($update['edited_message']['from']['id']) ? (string)$update['edited_message']['from']['id'] : null;
+            $this->update_from_chat = isset($update['edited_message']['chat']['id']) ? (string) $update['edited_message']['chat']['id'] : null;
+            $this->update_from = isset($update['edited_message']['from']['id']) ? (string) $update['edited_message']['from']['id'] : null;
         } elseif (!empty($update['channel_post'])) {
-            $this->update_from_chat = isset($update['channel_post']['chat']['id']) ? (string)$update['channel_post']['chat']['id'] : null;
+            $this->update_from_chat = isset($update['channel_post']['chat']['id']) ? (string) $update['channel_post']['chat']['id'] : null;
         } elseif (!empty($update['edited_channel_post'])) {
-            $this->update_from_chat = isset($update['edited_channel_post']['chat']['id']) ? (string)$update['edited_channel_post']['chat']['id'] : null;
+            $this->update_from_chat = isset($update['edited_channel_post']['chat']['id']) ? (string) $update['edited_channel_post']['chat']['id'] : null;
         } elseif (!empty($update['business_connection'])) {
-            $this->update_from_chat = isset($update['business_connection']['user_chat_id']) ? (string)$update['business_connection']['user_chat_id'] : null;
-            $this->update_from = isset($update['business_connection']['user']['id']) ? (string)$update['business_connection']['user']['id'] : null;
+            $this->update_from_chat = isset($update['business_connection']['user_chat_id']) ? (string) $update['business_connection']['user_chat_id'] : null;
+            $this->update_from = isset($update['business_connection']['user']['id']) ? (string) $update['business_connection']['user']['id'] : null;
         } elseif (!empty($update['business_message'])) {
-            $this->update_from_chat = isset($update['business_message']['chat']['id']) ? (string)$update['business_message']['chat']['id'] : null;
-            $this->update_from = isset($update['business_message']['from']['id']) ? (string)$update['business_message']['from']['id'] : null;
+            $this->update_from_chat = isset($update['business_message']['chat']['id']) ? (string) $update['business_message']['chat']['id'] : null;
+            $this->update_from = isset($update['business_message']['from']['id']) ? (string) $update['business_message']['from']['id'] : null;
         } elseif (!empty($update['edited_business_message'])) {
-            $this->update_from_chat = isset($update['edited_business_message']['chat']['id']) ? (string)$update['edited_business_message']['chat']['id'] : null;
-            $this->update_from = isset($update['edited_business_message']['from']['id']) ? (string)$update['edited_business_message']['from']['id'] : null;
+            $this->update_from_chat = isset($update['edited_business_message']['chat']['id']) ? (string) $update['edited_business_message']['chat']['id'] : null;
+            $this->update_from = isset($update['edited_business_message']['from']['id']) ? (string) $update['edited_business_message']['from']['id'] : null;
         } elseif (!empty($update['deleted_business_messages'])) {
-            $this->update_from_chat = isset($update['deleted_business_messages']['chat']['id']) ? (string)$update['deleted_business_messages']['chat']['id'] : null;
+            $this->update_from_chat = isset($update['deleted_business_messages']['chat']['id']) ? (string) $update['deleted_business_messages']['chat']['id'] : null;
         } elseif (!empty($update['guest_message'])) {
-            $this->update_from_chat = isset($update['guest_message']['chat']['id']) ? (string)$update['guest_message']['chat']['id'] : null;
-            $this->update_from = isset($update['guest_message']['from']['id']) ? (string)$update['guest_message']['from']['id'] : null;
+            $this->update_from_chat = isset($update['guest_message']['chat']['id']) ? (string) $update['guest_message']['chat']['id'] : null;
+            $this->update_from = isset($update['guest_message']['from']['id']) ? (string) $update['guest_message']['from']['id'] : null;
         } elseif (!empty($update['message_reaction'])) {
-            $this->update_from_chat = isset($update['message_reaction']['chat']['id']) ? (string)$update['message_reaction']['chat']['id'] : null;
-            $this->update_from = isset($update['message_reaction']['user']['id']) ? (string)$update['message_reaction']['user']['id'] : null;
+            $this->update_from_chat = isset($update['message_reaction']['chat']['id']) ? (string) $update['message_reaction']['chat']['id'] : null;
+            $this->update_from = isset($update['message_reaction']['user']['id']) ? (string) $update['message_reaction']['user']['id'] : null;
         } elseif (!empty($update['message_reaction_count'])) {
-            $this->update_from_chat = isset($update['message_reaction_count']['chat']['id']) ? (string)$update['message_reaction_count']['chat']['id'] : null;
+            $this->update_from_chat = isset($update['message_reaction_count']['chat']['id']) ? (string) $update['message_reaction_count']['chat']['id'] : null;
         } elseif (!empty($update['inline_query'])) {
-            $this->update_from = isset($update['inline_query']['from']['id']) ? (string)$update['inline_query']['from']['id'] : null;
+            $this->update_from = isset($update['inline_query']['from']['id']) ? (string) $update['inline_query']['from']['id'] : null;
         } elseif (!empty($update['chosen_inline_result'])) {
-            $this->update_from = isset($update['chosen_inline_result']['from']['id']) ? (string)$update['chosen_inline_result']['from']['id'] : null;
+            $this->update_from = isset($update['chosen_inline_result']['from']['id']) ? (string) $update['chosen_inline_result']['from']['id'] : null;
         } elseif (!empty($update['callback_query'])) {
             if (isset($update['callback_query']['message']['chat']['id'])) {
-                $this->update_from_chat = (string)$update['callback_query']['message']['chat']['id'];
+                $this->update_from_chat = (string) $update['callback_query']['message']['chat']['id'];
             }
-            $this->update_from = isset($update['callback_query']['from']['id']) ? (string)$update['callback_query']['from']['id'] : null;
+            $this->update_from = isset($update['callback_query']['from']['id']) ? (string) $update['callback_query']['from']['id'] : null;
         } elseif (!empty($update['widget_query'])) {
             if (isset($update['widget_query']['chat']['id'])) {
-                $this->update_from_chat = (string)$update['widget_query']['chat']['id'];
+                $this->update_from_chat = (string) $update['widget_query']['chat']['id'];
             }
-            $this->update_from = isset($update['widget_query']['from']['id']) ? (string)$update['widget_query']['from']['id'] : null;
+            $this->update_from = isset($update['widget_query']['from']['id']) ? (string) $update['widget_query']['from']['id'] : null;
         } elseif (!empty($update['shared_widget_query'])) {
-            $this->update_from = isset($update['shared_widget_query']['from']['id']) ? (string)$update['shared_widget_query']['from']['id'] : null;
+            $this->update_from = isset($update['shared_widget_query']['from']['id']) ? (string) $update['shared_widget_query']['from']['id'] : null;
         } elseif (!empty($update['shipping_query'])) {
-            $this->update_from = isset($update['shipping_query']['from']['id']) ? (string)$update['shipping_query']['from']['id'] : null;
+            $this->update_from = isset($update['shipping_query']['from']['id']) ? (string) $update['shipping_query']['from']['id'] : null;
         } elseif (!empty($update['pre_checkout_query'])) {
-            $this->update_from = isset($update['pre_checkout_query']['from']['id']) ? (string)$update['pre_checkout_query']['from']['id'] : null;
+            $this->update_from = isset($update['pre_checkout_query']['from']['id']) ? (string) $update['pre_checkout_query']['from']['id'] : null;
         } elseif (!empty($update['purchased_paid_media'])) {
-            $this->update_from = isset($update['purchased_paid_media']['from']['id']) ? (string)$update['purchased_paid_media']['from']['id'] : null;
+            $this->update_from = isset($update['purchased_paid_media']['from']['id']) ? (string) $update['purchased_paid_media']['from']['id'] : null;
         } elseif (!empty($update['poll_answer'])) {
-            $this->update_from_chat = isset($update['poll_answer']['voter_chat']['id']) ? (string)$update['poll_answer']['voter_chat']['id'] : null;
-            $this->update_from = isset($update['poll_answer']['user']['id']) ? (string)$update['poll_answer']['user']['id'] : null;
+            $this->update_from_chat = isset($update['poll_answer']['voter_chat']['id']) ? (string) $update['poll_answer']['voter_chat']['id'] : null;
+            $this->update_from = isset($update['poll_answer']['user']['id']) ? (string) $update['poll_answer']['user']['id'] : null;
         } elseif (!empty($update['my_chat_member'])) {
-            $this->update_from_chat = isset($update['my_chat_member']['chat']['id']) ? (string)$update['my_chat_member']['chat']['id'] : null;
-            $this->update_from = isset($update['my_chat_member']['from']['id']) ? (string)$update['my_chat_member']['from']['id'] : null;
+            $this->update_from_chat = isset($update['my_chat_member']['chat']['id']) ? (string) $update['my_chat_member']['chat']['id'] : null;
+            $this->update_from = isset($update['my_chat_member']['from']['id']) ? (string) $update['my_chat_member']['from']['id'] : null;
         } elseif (!empty($update['chat_member'])) {
-            $this->update_from_chat = isset($update['chat_member']['chat']['id']) ? (string)$update['chat_member']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_member']['from']['id']) ? (string)$update['chat_member']['from']['id'] : null;
+            $this->update_from_chat = isset($update['chat_member']['chat']['id']) ? (string) $update['chat_member']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_member']['from']['id']) ? (string) $update['chat_member']['from']['id'] : null;
         } elseif (!empty($update['chat_join_request'])) {
-            $this->update_from_chat = isset($update['chat_join_request']['chat']['id']) ? (string)$update['chat_join_request']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_join_request']['from']['id']) ? (string)$update['chat_join_request']['from']['id'] : null;
+            $this->update_from_chat = isset($update['chat_join_request']['chat']['id']) ? (string) $update['chat_join_request']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_join_request']['from']['id']) ? (string) $update['chat_join_request']['from']['id'] : null;
         } elseif (!empty($update['chat_boost'])) {
-            $this->update_from_chat = isset($update['chat_boost']['chat']['id']) ? (string)$update['chat_boost']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_boost']['boost']['source']['user']['id']) ? (string)$update['chat_boost']['boost']['source']['user']['id'] : null;
+            $this->update_from_chat = isset($update['chat_boost']['chat']['id']) ? (string) $update['chat_boost']['chat']['id'] : null;
+            $this->update_from = isset($update['chat_boost']['boost']['source']['user']['id']) ? (string) $update['chat_boost']['boost']['source']['user']['id'] : null;
         } elseif (!empty($update['removed_chat_boost'])) {
-            $this->update_from_chat = isset($update['removed_chat_boost']['chat']['id']) ? (string)$update['removed_chat_boost']['chat']['id'] : null;
-            $this->update_from = isset($update['removed_chat_boost']['source']['user']['id']) ? (string)$update['removed_chat_boost']['source']['user']['id'] : null;
+            $this->update_from_chat = isset($update['removed_chat_boost']['chat']['id']) ? (string) $update['removed_chat_boost']['chat']['id'] : null;
+            $this->update_from = isset($update['removed_chat_boost']['source']['user']['id']) ? (string) $update['removed_chat_boost']['source']['user']['id'] : null;
         } elseif (!empty($update['managed_bot'])) {
-            $this->update_from = isset($update['managed_bot']['user']['id']) ? (string)$update['managed_bot']['user']['id'] : null;
+            $this->update_from = isset($update['managed_bot']['user']['id']) ? (string) $update['managed_bot']['user']['id'] : null;
         } elseif (!empty($update['subscription'])) {
-            $this->update_from = isset($update['subscription']['user']['id']) ? (string)$update['subscription']['user']['id'] : null;
+            $this->update_from = isset($update['subscription']['user']['id']) ? (string) $update['subscription']['user']['id'] : null;
         } elseif (!empty($update['stopped_message_generation'])) {
-            $this->update_from_chat = isset($update['stopped_message_generation']['chat']['id']) ? (string)$update['stopped_message_generation']['chat']['id'] : null;
+            $this->update_from_chat = isset($update['stopped_message_generation']['chat']['id']) ? (string) $update['stopped_message_generation']['chat']['id'] : null;
         }
 
         return $update;
@@ -3358,7 +3358,7 @@ class Telegram
 
         $main_url = "https://api.telegram.org/bot{$this->token}/{$method_name}";
 
-        $is_multi = $this->is_multi_request($parameters, (bool)$options['multi']);
+        $is_multi = $this->is_multi_request($parameters, (bool) $options['multi']);
 
         if ($is_multi && empty($parameters)) {
             return [];
@@ -3565,7 +3565,7 @@ class Telegram
      */
     private static function encode_json(array $data): string
     {
-        return (string)json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return (string) json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
 
@@ -3691,7 +3691,7 @@ class Telegram
      */
     private function run_url_in_background(string $url, ?array $parameters = null, ?array $headers = null, int $timeout = 60): bool
     {
-        $cmd = "curl --max-time " . escapeshellarg($timeout);
+        $cmd = "curl --max-time " . escapeshellarg((string) $timeout);
 
         if (!empty($headers)) {
             foreach ($headers as $header) {
@@ -3714,7 +3714,7 @@ class Telegram
                 $escapedKey = escapeshellarg($key);
 
                 if (is_string($p) || is_numeric($p)) {
-                    $escapedValue = escapeshellarg((string)$p);
+                    $escapedValue = escapeshellarg((string) $p);
 
                     $cmd .= " --form-string {$escapedKey}={$escapedValue}";
                 } elseif (is_bool($p)) {
