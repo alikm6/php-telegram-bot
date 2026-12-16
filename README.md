@@ -137,6 +137,36 @@ Helper methods are available for building common JSON-encoded Telegram objects:
 - `Telegram::ephemeralMessageParameters(array $parameters)`
 - `Telegram::inputRichMessage(array $parameters)`
 
+### Configuration & File Downloads
+
+```php
+$tg->setTimeout(60)
+   ->setConnectTimeout(10)
+   ->setApiUrl('http://127.0.0.1:8081') // Self-hosted Local Bot API Server
+   ->useTestEnvironment(false)
+   ->setProxy('socks5h://127.0.0.1:1080'); // Or setProxy(null) to disable
+
+// Build file download URL from getFile() result
+$file = $tg->getFile(['file_id' => $file_id]);
+$download_url = $tg->getFileUrl($file['file_path']);
+```
+
+### Error Observability
+
+You can inspect the last API error or raw response even when using the default `'return' => 'result_array'` mode, or register an `onError` callback (runs independently of `send_error`):
+
+```php
+$tg->onError(function (array $error) {
+    error_log(sprintf('[%s] %s: %s', $error['method'], $error['error_code'] ?? 'n/a', $error['description']));
+});
+
+$res = $tg->sendMessage(['chat_id' => 123, 'text' => 'Hi'], ['send_error' => false]);
+if ($res === false) {
+    $error = $tg->getLastError();       // ['method', 'error_code', 'description', 'parameters', 'raw_response', 'request_key']
+    $raw   = $tg->getLastResponse();    // Raw JSON/string response
+}
+```
+
 ## License
 
 This package is licensed under the MIT License. See the LICENSE file for details.

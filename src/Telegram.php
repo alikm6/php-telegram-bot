@@ -28,9 +28,21 @@ class Telegram
     ];
 
     private int $timeout = 60;
+    private int $connect_timeout = 10;
 
     private ?string $token;
     private ?string $ch_error_id;
+    private string $api_url = 'https://api.telegram.org';
+    private bool $test_environment = false;
+    private ?string $proxy = null;
+    private ?int $proxy_port = null;
+    private ?string $proxy_username = null;
+    private ?string $proxy_password = null;
+    private ?string $last_response = null;
+    private ?array $last_error = null;
+    /** @var callable|null */
+    private $error_handler = null;
+    private bool $dispatching_error = false;
     public ?string $update_from = null;
     public ?string $update_from_chat = null;
 
@@ -73,6 +85,7 @@ class Telegram
 
         $this->MultiCurl = new MultiCurl();
         $this->MultiCurl->setTimeout($this->timeout);
+        $this->MultiCurl->setConnectTimeout($this->connect_timeout);
     }
 
     /**
@@ -120,11 +133,155 @@ class Telegram
      */
     public function setTimeout(int $timeout): self
     {
-        $this->timeout = $timeout;
+        $this->timeout = max(1, $timeout);
 
-        $this->MultiCurl->setTimeout($timeout);
+        $this->MultiCurl->setTimeout($this->timeout);
 
         return $this;
+    }
+
+    /**
+     * Set the connection timeout in seconds (applies to both MultiCurl and background requests).
+     *
+     * @param int $timeout
+     *
+     * @return $this
+     */
+    public function setConnectTimeout(int $timeout): self
+    {
+        $this->connect_timeout = max(1, $timeout);
+
+        $this->MultiCurl->setConnectTimeout($this->connect_timeout);
+
+        return $this;
+    }
+
+    /**
+     * Set a custom Bot API base URL (e.g. for a self-hosted Local Bot API Server).
+     *
+     * @param string $api_url
+     *
+     * @return $this
+     */
+    public function setApiUrl(string $api_url): self
+    {
+        $api_url = rtrim(trim($api_url), '/');
+
+        if ($api_url === '' || filter_var($api_url, FILTER_VALIDATE_URL) === false) {
+            throw new InvalidArgumentException("Invalid API URL.");
+        }
+
+        $this->api_url = $api_url;
+
+        return $this;
+    }
+
+    /**
+     * Enable or disable Telegram's test environment (/bot<token>/test/<method>).
+     *
+     * @param bool $enabled
+     *
+     * @return $this
+     */
+    public function useTestEnvironment(bool $enabled = true): self
+    {
+        $this->test_environment = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * Configure or clear an HTTP/SOCKS proxy (applies to both MultiCurl and background requests).
+     *
+     * Pass null or an empty string to disable the proxy.
+     *
+     * @param string|null $proxy Proxy host or URL (e.g. 'http://127.0.0.1:8080' or 'socks5h://127.0.0.1:1080').
+     * @param int|null $port Optional proxy port if not included in $proxy.
+     * @param string|null $username Optional proxy username.
+     * @param string|null $password Optional proxy password.
+     *
+     * @return $this
+     */
+    public function setProxy(?string $proxy, ?int $port = null, ?string $username = null, ?string $password = null): self
+    {
+        if ($proxy === null || $proxy === '') {
+            $this->proxy = null;
+            $this->proxy_port = null;
+            $this->proxy_username = null;
+            $this->proxy_password = null;
+
+            $this->MultiCurl->setOpt(CURLOPT_PROXY, '');
+            $this->MultiCurl->setOpt(CURLOPT_PROXYUSERPWD, '');
+
+            return $this;
+        }
+
+        $this->proxy = $proxy;
+        $this->proxy_port = $port;
+        $this->proxy_username = $username;
+        $this->proxy_password = $password;
+
+        $this->MultiCurl->setProxy($proxy, $port, $username, $password);
+
+        return $this;
+    }
+
+    /**
+     * Register (or clear with null) a callback invoked on every API or transport error.
+     *
+     * Independent of the 'send_error' option; receives the structured error array.
+     *
+     * @param callable|null $handler
+     *
+     * @return $this
+     */
+    public function onError(?callable $handler): self
+    {
+        $this->error_handler = $handler;
+
+        return $this;
+    }
+
+    /**
+     * Get the raw response string from the most recent synchronous API call.
+     *
+     * @return string|null
+     */
+    public function getLastResponse(): ?string
+    {
+        return $this->last_response;
+    }
+
+    /**
+     * Get structured error details from the most recent synchronous API call, or null if it succeeded.
+     *
+     * Keys: method, error_code, description, parameters, raw_response, request_key.
+     *
+     * @return array|null
+     */
+    public function getLastError(): ?array
+    {
+        return $this->last_error;
+    }
+
+    /**
+     * Build the full download URL for a file_path returned by getFile().
+     *
+     * @param string $file_path
+     *
+     * @return string
+     *
+     * @throws ErrorException
+     */
+    public function getFileUrl(string $file_path): string
+    {
+        if (empty($this->token)) {
+            throw new ErrorException("Token is empty.");
+        }
+
+        $test_prefix = $this->test_environment ? '/test' : '';
+
+        return "{$this->api_url}/file/bot{$this->token}{$test_prefix}/" . ltrim($file_path, '/');
     }
 
     /**
@@ -3368,7 +3525,7 @@ class Telegram
             }
         }
 
-        $main_url = "https://api.telegram.org/bot{$this->token}/{$method_name}";
+        $main_url = $this->build_method_url($method_name);
 
         $is_multi = $this->is_multi_request($parameters, (bool) $options['multi']);
 
@@ -3377,6 +3534,11 @@ class Telegram
         }
 
         if (!$options['run_in_background']) {
+            if (!$this->dispatching_error) {
+                $this->last_response = null;
+                $this->last_error = null;
+            }
+
             $requests = [];
 
             if (!$is_multi) {
@@ -3395,30 +3557,65 @@ class Telegram
                 if (empty($request->rawResponse)) {
                     $response = false;
 
+                    $error = [
+                        'method' => $method_name,
+                        'error_code' => !empty($request->errorCode) ? (int) $request->errorCode : null,
+                        'description' => !empty($request->errorMessage) ? (string) $request->errorMessage : 'Response is empty!',
+                        'parameters' => null,
+                        'raw_response' => null,
+                        'request_key' => $request_key,
+                    ];
+
+                    $this->record_error($error);
+
                     if ($options['send_error']) {
-                        $this->send_error("Response is empty!", $request->errorCode);
+                        $this->dispatch_send_error("Response is empty!", $request->errorCode);
                     }
                 } else {
-                    $response = $request->rawResponse;
+                    $raw_response = (string) $request->rawResponse;
+                    $response = $raw_response;
 
-                    if ($options['send_error'] && $request->error) {
-                        $response_array = json_decode($response, true);
+                    if (!$this->dispatching_error) {
+                        $this->last_response = $raw_response;
+                    }
 
-                        if (!$response_array) {
-                            $error_message = $response;
-                        } else {
-                            $error_message = print_r($response_array, true);
+                    $decoded_array = json_decode($raw_response, true);
+                    $is_api_error = !empty($request->error)
+                        || (is_array($decoded_array) && isset($decoded_array['ok']) && !$decoded_array['ok']);
+
+                    if ($is_api_error) {
+                        $error = [
+                            'method' => $method_name,
+                            'error_code' => is_array($decoded_array) && isset($decoded_array['error_code'])
+                                ? (int) $decoded_array['error_code']
+                                : (!empty($request->errorCode) ? (int) $request->errorCode : null),
+                            'description' => is_array($decoded_array) && isset($decoded_array['description'])
+                                ? (string) $decoded_array['description']
+                                : (!empty($request->errorMessage) ? (string) $request->errorMessage : $raw_response),
+                            'parameters' => is_array($decoded_array) && isset($decoded_array['parameters']) && is_array($decoded_array['parameters'])
+                                ? $decoded_array['parameters']
+                                : null,
+                            'raw_response' => $raw_response,
+                            'request_key' => $request_key,
+                        ];
+
+                        $this->record_error($error);
+
+                        if ($options['send_error']) {
+                            $error_message = !is_array($decoded_array)
+                                ? $raw_response
+                                : print_r($decoded_array, true);
+
+                            $this->dispatch_send_error($error_message);
                         }
-
-                        $this->send_error($error_message);
                     }
 
                     if ($options['return'] === 'response_array') {
-                        $response = json_decode($response, true);
+                        $response = $decoded_array;
                     } elseif ($options['return'] === 'response_object') {
-                        $response = json_decode($response);
+                        $response = json_decode($raw_response);
                     } elseif ($options['return'] === 'result_object') {
-                        $response_object = json_decode($response);
+                        $response_object = json_decode($raw_response);
 
                         if (
                             !is_object($response_object)
@@ -3430,16 +3627,14 @@ class Telegram
                             $response = $response_object->result;
                         }
                     } elseif ($options['return'] === 'result_array') {
-                        $response_array = json_decode($response, true);
-
                         if (
-                            !is_array($response_array)
-                            || empty($response_array['ok'])
-                            || !array_key_exists('result', $response_array)
+                            !is_array($decoded_array)
+                            || empty($decoded_array['ok'])
+                            || !array_key_exists('result', $decoded_array)
                         ) {
                             $response = false;
                         } else {
-                            $response = $response_array['result'];
+                            $response = $decoded_array['result'];
                         }
                     }
                 }
@@ -3729,6 +3924,71 @@ class Telegram
     }
 
     /**
+     * Build the full Bot API URL for a method.
+     *
+     * @param string $method_name
+     *
+     * @return string
+     */
+    private function build_method_url(string $method_name): string
+    {
+        $test_prefix = $this->test_environment ? '/test' : '';
+
+        return "{$this->api_url}/bot{$this->token}{$test_prefix}/{$method_name}";
+    }
+
+    /**
+     * Record the last error and invoke the registered onError callback without recursion.
+     *
+     * @param array $error
+     *
+     * @return void
+     */
+    private function record_error(array $error): void
+    {
+        if ($this->dispatching_error) {
+            return;
+        }
+
+        $this->last_error = $error;
+
+        if ($this->error_handler !== null) {
+            $this->dispatching_error = true;
+
+            try {
+                ($this->error_handler)($error);
+            } finally {
+                $this->dispatching_error = false;
+            }
+        }
+    }
+
+    /**
+     * Send an error message via Telegram without clobbering last_error/last_response or recursing.
+     *
+     * @param string $error_message
+     * @param int|null $error_code
+     *
+     * @return void
+     *
+     * @throws ErrorException
+     */
+    private function dispatch_send_error(string $error_message, ?int $error_code = null): void
+    {
+        if ($this->dispatching_error) {
+            return;
+        }
+
+        $this->dispatching_error = true;
+
+        try {
+            $this->send_error($error_message, $error_code);
+        } finally {
+            $this->dispatching_error = false;
+        }
+    }
+
+    /**
      * Execute a fire-and-forget POST request in the background using a 0600 self-deleting curl config file.
      *
      * Avoids leaking bot tokens/payloads in process lists, bypasses shell argument length limits,
@@ -3748,7 +4008,7 @@ class Telegram
         }
 
         $timeout = max(1, $timeout);
-        $connect_timeout = min(10, $timeout);
+        $connect_timeout = min($this->connect_timeout, $timeout);
 
         $config_lines = [
             'silent',
@@ -3757,6 +4017,18 @@ class Telegram
             'request = "POST"',
             'url = "' . self::escape_curl_config_value($url) . '"',
         ];
+
+        if ($this->proxy !== null) {
+            $proxy_url = $this->proxy;
+            if ($this->proxy_port !== null) {
+                $proxy_url .= ':' . $this->proxy_port;
+            }
+            $config_lines[] = 'proxy = "' . self::escape_curl_config_value($proxy_url) . '"';
+
+            if ($this->proxy_username !== null && $this->proxy_password !== null) {
+                $config_lines[] = 'proxy-user = "' . self::escape_curl_config_value($this->proxy_username . ':' . $this->proxy_password) . '"';
+            }
+        }
 
         if (!empty($headers)) {
             foreach ($headers as $header) {
