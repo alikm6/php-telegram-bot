@@ -1,6 +1,6 @@
 # PHP Telegram Bot API
 
-A strict PHP 8.3+ client for the [Telegram Bot API](https://core.telegram.org/bots/api) (Bot API **10.5**, Client **v2.0.0**) with typed options, structured exceptions, concurrent batching, and webhook security helpers.
+A strict PHP 8.3+ client for the [Telegram Bot API](https://core.telegram.org/bots/api) (Bot API **10.5**, Client **v2.1.0**) with typed options, structured exceptions, concurrent batching, and webhook security helpers.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ A strict PHP 8.3+ client for the [Telegram Bot API](https://core.telegram.org/bo
 ## Installation
 
 ```console
-composer require alikm6/php-telegram-bot:^2.0
+composer require alikm6/php-telegram-bot:^2.1
 ```
 
 ## Quick Start
@@ -78,7 +78,7 @@ use TelegramBot\ReturnType;
 // Send a text message (default: ResultArray)
 $message = $tg->sendMessage([
     'chat_id' => 123456789,
-    'text' => 'Hello from v2.0!',
+    'text' => 'Hello from v2.1!',
 ]);
 
 // Upload a file using CURLFile (booleans & nested arrays are normalized automatically)
@@ -124,13 +124,13 @@ try {
 
 ## Error Handling & Observability
 
-In v2.0.0, failed API and transport calls throw typed exceptions extending `TelegramBot\Exception\TelegramException` (which extends `\RuntimeException`):
+In v2.1.0, failed API and transport calls throw typed exceptions extending `TelegramBot\Exception\TelegramException` (which extends `\RuntimeException`):
 
 - `TelegramBot\Exception\TelegramApiException` — Telegram returned JSON with `"ok": false` (even on HTTP 4xx/5xx):
-  - Properties: `$method`, `$errorCode`, `$responseParameters`, `$rawResponse`, `$decodedResponse`
+  - Properties: `$method`, `$errorCode` (Telegram Bot API `error_code`), `$httpStatusCode`, `$responseParameters`, `$rawResponse`, `$decodedResponse`
   - Helpers: `getRetryAfter(): ?int`, `getMigrateToChatId(): ?int`
 - `TelegramBot\Exception\TelegramTransportException` — cURL/network failure, invalid/empty response, JSON encode/decode failure, or background dispatch failure:
-  - Properties: `$method`, `$errorCode`, `$rawResponse`
+  - Properties: `$method`, `$curlErrorCode`, `$httpStatusCode`, `$rawResponse` (`getCode()` returns `$curlErrorCode !== 0 ? $curlErrorCode : $httpStatusCode`)
 - `TelegramBot\Exception\TelegramBatchException` — one or more requests in `sendBatch()` failed:
   - Properties & getters: `$method`, `$results` / `getResults()`, `$errors` / `getErrors()`
 - `TelegramBot\Exception\TelegramSecurityException` — thrown by `assertTelegramWebhook()` and `assertTelegramCrawler()`
@@ -172,7 +172,7 @@ if ($update !== null) {
 
 ## Webhook & Crawler Security Helpers
 
-None of the v2.0.0 security helpers call `die()` or `exit()`. Use the assertion helpers to fail with `TelegramSecurityException` (so your framework or entrypoint controls the HTTP response), or use the boolean predicates directly:
+None of the v2.x security helpers call `die()` or `exit()`. Use the assertion helpers to fail with `TelegramSecurityException` (so your framework or entrypoint controls the HTTP response), or use the boolean predicates directly:
 
 ```php
 use TelegramBot\Exception\TelegramSecurityException;

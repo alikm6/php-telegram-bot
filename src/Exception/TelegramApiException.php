@@ -19,6 +19,7 @@ class TelegramApiException extends TelegramException
         public readonly ?array $responseParameters = null,
         public readonly ?string $rawResponse = null,
         public readonly ?array $decodedResponse = null,
+        public readonly int $httpStatusCode = 0,
         ?Throwable $previous = null,
     ) {
         parent::__construct($description, $errorCode, $previous);

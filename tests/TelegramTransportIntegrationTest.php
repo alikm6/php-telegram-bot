@@ -254,6 +254,7 @@ final class TelegramTransportIntegrationTest extends TestCase
         } catch (TelegramApiException $e) {
             self::assertSame('sendMessage', $e->method);
             self::assertSame(429, $e->errorCode);
+            self::assertSame(429, $e->httpStatusCode);
             self::assertSame(429, $e->getCode());
             self::assertSame('Too Many Requests: retry after 30', $e->getMessage());
             self::assertSame(30, $e->getRetryAfter());
@@ -275,6 +276,7 @@ final class TelegramTransportIntegrationTest extends TestCase
             self::fail('Expected TelegramApiException was not thrown.');
         } catch (TelegramApiException $e) {
             self::assertSame(400, $e->errorCode);
+            self::assertSame(400, $e->httpStatusCode);
             self::assertNull($e->getRetryAfter());
             self::assertSame(-1001234567890, $e->getMigrateToChatId());
         }
@@ -295,7 +297,9 @@ final class TelegramTransportIntegrationTest extends TestCase
             self::fail('Expected TelegramTransportException was not thrown for 502 HTML.');
         } catch (TelegramTransportException $e) {
             self::assertSame('sendMessage', $e->method);
-            self::assertSame(502, $e->errorCode);
+            self::assertSame(0, $e->curlErrorCode);
+            self::assertSame(502, $e->httpStatusCode);
+            self::assertSame(502, $e->getCode());
             self::assertSame('<html><body>502 Bad Gateway</body></html>', $e->rawResponse);
             self::assertSame($e, $tg->getLastError());
             self::assertCount(1, $captured);
@@ -306,6 +310,9 @@ final class TelegramTransportIntegrationTest extends TestCase
             self::fail('Expected TelegramTransportException was not thrown for empty body.');
         } catch (TelegramTransportException $e) {
             self::assertSame('sendMessage', $e->method);
+            self::assertSame(0, $e->curlErrorCode);
+            self::assertSame(200, $e->httpStatusCode);
+            self::assertSame(200, $e->getCode());
             self::assertSame('Empty response received from Telegram API.', $e->getMessage());
             self::assertSame($e, $tg->getLastError());
             self::assertCount(2, $captured);
@@ -325,8 +332,15 @@ final class TelegramTransportIntegrationTest extends TestCase
             ->setConnectTimeout(1)
             ->setTimeout(2);
 
-        $this->expectException(TelegramTransportException::class);
-        $tg->getMe();
+        try {
+            $tg->getMe();
+            self::fail('Expected TelegramTransportException was not thrown for unreachable port.');
+        } catch (TelegramTransportException $e) {
+            self::assertSame('getMe', $e->method);
+            self::assertGreaterThan(0, $e->curlErrorCode);
+            self::assertSame(0, $e->httpStatusCode);
+            self::assertSame($e->curlErrorCode, $e->getCode());
+        }
     }
 
     public function testSendBatchEmptyAndSuccessPreservingKeys(): void
@@ -381,13 +395,52 @@ final class TelegramTransportIntegrationTest extends TestCase
 
             self::assertSame(['rate_limited', 'gateway_err'], array_keys($errors));
             self::assertInstanceOf(TelegramApiException::class, $errors['rate_limited']);
+            self::assertSame(429, $errors['rate_limited']->errorCode);
+            self::assertSame(429, $errors['rate_limited']->httpStatusCode);
             self::assertSame(30, $errors['rate_limited']->getRetryAfter());
             self::assertInstanceOf(TelegramTransportException::class, $errors['gateway_err']);
+            self::assertSame(0, $errors['gateway_err']->curlErrorCode);
+            self::assertSame(502, $errors['gateway_err']->httpStatusCode);
 
             self::assertCount(2, $captured);
             self::assertSame($errors['rate_limited'], $captured[0]);
             self::assertSame($errors['gateway_err'], $captured[1]);
         }
+    }
+
+    public function testOnErrorAcceptsNonClosureCallableAndCanBeCleared(): void
+    {
+        $tg = $this->createClient();
+
+        $collector = new class {
+            /** @var list<TelegramException> */
+            public array $errors = [];
+
+            public function __invoke(TelegramException $e): void
+            {
+                $this->errors[] = $e;
+            }
+        };
+
+        $tg->onError($collector);
+
+        try {
+            $tg->sendMessage(['chat_id' => 'api_error_429', 'text' => 'hi']);
+            self::fail('Expected TelegramApiException was not thrown.');
+        } catch (TelegramApiException) {
+        }
+
+        self::assertCount(1, $collector->errors);
+
+        $tg->onError(null);
+
+        try {
+            $tg->sendMessage(['chat_id' => 'api_error_429', 'text' => 'hi']);
+            self::fail('Expected TelegramApiException was not thrown.');
+        } catch (TelegramApiException) {
+        }
+
+        self::assertCount(1, $collector->errors);
     }
 
     public function testRunInBackgroundDeliversRequestToServer(): void

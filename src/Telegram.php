@@ -20,7 +20,7 @@ use TelegramBot\Exception\TelegramTransportException;
 /**
  * Class representing a Telegram Bot API client.
  *
- * Class Version: 2.0.0
+ * Class Version: 2.1.0
  * Telegram API Version: 10.5
  *
  * @package TelegramBot
@@ -3141,7 +3141,8 @@ class Telegram
     private function resolveCurlResponse(string $method, Curl $request, ReturnType $returnType): mixed
     {
         $rawResponse = $request->rawResponse;
-        $transportErrorCode = is_int($request->errorCode) ? $request->errorCode : 0;
+        $curlErrorCode = is_int($request->curlErrorCode) ? $request->curlErrorCode : 0;
+        $httpStatusCode = is_int($request->httpStatusCode) ? $request->httpStatusCode : 0;
         $transportErrorMessage = is_string($request->errorMessage) && $request->errorMessage !== ''
             ? $request->errorMessage
             : null;
@@ -3150,7 +3151,8 @@ class Telegram
             throw new TelegramTransportException(
                 $transportErrorMessage ?? 'Empty response received from Telegram API.',
                 $method,
-                $transportErrorCode,
+                $curlErrorCode,
+                $httpStatusCode,
                 is_string($rawResponse) ? $rawResponse : null,
             );
         }
@@ -3161,7 +3163,8 @@ class Telegram
             throw new TelegramTransportException(
                 $transportErrorMessage ?? ('Invalid JSON response from Telegram API: ' . $e->getMessage()),
                 $method,
-                $transportErrorCode,
+                $curlErrorCode,
+                $httpStatusCode,
                 $rawResponse,
                 $e,
             );
@@ -3171,7 +3174,8 @@ class Telegram
             throw new TelegramTransportException(
                 $transportErrorMessage ?? 'Unexpected non-object JSON response from Telegram API.',
                 $method,
-                $transportErrorCode,
+                $curlErrorCode,
+                $httpStatusCode,
                 $rawResponse,
             );
         }
@@ -3186,7 +3190,7 @@ class Telegram
 
             $apiErrorCode = isset($decodedArray['error_code']) && is_int($decodedArray['error_code'])
                 ? $decodedArray['error_code']
-                : $transportErrorCode;
+                : $httpStatusCode;
 
             /** @var array<string, mixed>|null $responseParameters */
             $responseParameters = isset($decodedArray['parameters']) && is_array($decodedArray['parameters'])
@@ -3200,6 +3204,7 @@ class Telegram
                 $responseParameters,
                 $rawResponse,
                 $decodedArray,
+                $httpStatusCode,
             );
         }
 
@@ -3207,7 +3212,8 @@ class Telegram
             throw new TelegramTransportException(
                 $transportErrorMessage ?? 'Unexpected Telegram API response missing ok=true.',
                 $method,
-                $transportErrorCode,
+                $curlErrorCode,
+                $httpStatusCode,
                 $rawResponse,
             );
         }
@@ -3250,6 +3256,7 @@ class Telegram
             throw new TelegramTransportException(
                 'Failed to JSON-encode request parameters: ' . $e->getMessage(),
                 $method,
+                0,
                 0,
                 null,
                 $e,
@@ -3403,7 +3410,7 @@ class Telegram
         if ($exitCode !== 0) {
             @unlink($tmpFile);
 
-            throw new TelegramTransportException("Background curl command failed to launch with exit code {$exitCode}.", $method, $exitCode);
+            throw new TelegramTransportException("Background curl command failed to launch with exit code {$exitCode}.", $method);
         }
     }
 

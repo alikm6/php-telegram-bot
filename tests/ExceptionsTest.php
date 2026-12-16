@@ -36,6 +36,7 @@ final class ExceptionsTest extends TestCase
             'Connection timed out',
             'sendMessage',
             28,
+            504,
             'partial-raw',
             $previous,
         );
@@ -43,9 +44,15 @@ final class ExceptionsTest extends TestCase
         self::assertSame('Connection timed out', $e->getMessage());
         self::assertSame(28, $e->getCode());
         self::assertSame('sendMessage', $e->method);
-        self::assertSame(28, $e->errorCode);
+        self::assertSame(28, $e->curlErrorCode);
+        self::assertSame(504, $e->httpStatusCode);
         self::assertSame('partial-raw', $e->rawResponse);
         self::assertSame($previous, $e->getPrevious());
+
+        $httpOnly = new TelegramTransportException('Bad Gateway', 'getMe', 0, 502, '<html>502</html>');
+        self::assertSame(0, $httpOnly->curlErrorCode);
+        self::assertSame(502, $httpOnly->httpStatusCode);
+        self::assertSame(502, $httpOnly->getCode());
     }
 
     public function testApiExceptionPropertiesAndHelpers(): void
@@ -68,12 +75,14 @@ final class ExceptionsTest extends TestCase
             $decoded['parameters'],
             $raw,
             $decoded,
+            429,
         );
 
         self::assertSame('Too Many Requests: retry after 15', $e->getMessage());
         self::assertSame(429, $e->getCode());
         self::assertSame('sendMessage', $e->method);
         self::assertSame(429, $e->errorCode);
+        self::assertSame(429, $e->httpStatusCode);
         self::assertSame($decoded['parameters'], $e->responseParameters);
         self::assertSame($raw, $e->rawResponse);
         self::assertSame($decoded, $e->decodedResponse);
@@ -84,6 +93,7 @@ final class ExceptionsTest extends TestCase
     public function testApiExceptionHelpersReturnNullWhenMissingOrNonInt(): void
     {
         $withoutParams = new TelegramApiException('Not Found', 'getChat', 404);
+        self::assertSame(0, $withoutParams->httpStatusCode);
         self::assertNull($withoutParams->getRetryAfter());
         self::assertNull($withoutParams->getMigrateToChatId());
 
