@@ -1,0 +1,23 @@
+{
+    "preset": "per",
+    "rules": {
+        "array_syntax": {
+            "syntax": "short"
+        },
+        "concat_space": {
+            "spacing": "one"
+        },
+        "no_unused_imports": true,
+        "ordered_imports": {
+            "sort_algorithm": "alpha"
+        },
+        "single_blank_line_at_eof": true,
+        "no_trailing_whitespace": true,
+        "trailing_comma_in_multiline": {
+            "elements": ["arrays"]
+        }
+    },
+    "exclude": [
+        "vendor"
+    ]
+}

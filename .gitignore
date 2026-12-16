@@ -2,3 +2,5 @@
 /.vscode
 /.git
 /vendor/
+/composer.lock
+
