@@ -3692,6 +3692,11 @@ class Telegram
     }
 
     /**
+     * Execute a fire-and-forget POST request in the background using a 0600 self-deleting curl config file.
+     *
+     * Avoids leaking bot tokens/payloads in process lists, bypasses shell argument length limits,
+     * preserves UTF-8 regardless of system locale, and detaches stdin/stdout/stderr cleanly.
+     *
      * @param string $url
      * @param array|null $parameters An associative array of parameters to pass to the url.
      * @param array|null $headers
@@ -3701,7 +3706,20 @@ class Telegram
      */
     private function run_url_in_background(string $url, ?array $parameters = null, ?array $headers = null, int $timeout = 60): bool
     {
-        $cmd = "curl --max-time " . escapeshellarg((string) $timeout);
+        if (!function_exists('exec')) {
+            return false;
+        }
+
+        $timeout = max(1, $timeout);
+        $connect_timeout = min(10, $timeout);
+
+        $config_lines = [
+            'silent',
+            'max-time = ' . $timeout,
+            'connect-timeout = ' . $connect_timeout,
+            'request = "POST"',
+            'url = "' . self::escape_curl_config_value($url) . '"',
+        ];
 
         if (!empty($headers)) {
             foreach ($headers as $header) {
@@ -3709,9 +3727,7 @@ class Telegram
                     return false;
                 }
 
-                $escapedHeader = escapeshellarg($header);
-
-                $cmd .= " --header {$escapedHeader}";
+                $config_lines[] = 'header = "' . self::escape_curl_config_value($header) . '"';
             }
         }
 
@@ -3721,31 +3737,91 @@ class Telegram
                     continue;
                 }
 
-                $escapedKey = escapeshellarg($key);
+                $key_str = (string) $key;
 
                 if (is_string($p) || is_numeric($p)) {
-                    $escapedValue = escapeshellarg((string) $p);
-
-                    $cmd .= " --form-string {$escapedKey}={$escapedValue}";
+                    $config_lines[] = 'form-string = "' . self::escape_curl_config_value($key_str . '=' . (string) $p) . '"';
                 } elseif (is_bool($p)) {
-                    $escapedValue = $p ? "true" : "false";
-
-                    $cmd .= " --form {$escapedKey}={$escapedValue}";
+                    $bool_value = $p ? 'true' : 'false';
+                    $config_lines[] = 'form-string = "' . self::escape_curl_config_value($key_str . '=' . $bool_value) . '"';
                 } elseif ($p instanceof CURLFile) {
-                    $escapedValue = escapeshellarg("@" . $p->getFilename());
+                    $file_spec = $key_str . '=@"' . self::escape_curl_form_quoted($p->getFilename()) . '"';
 
-                    $cmd .= " --form {$escapedKey}={$escapedValue}";
+                    if ($p->getPostFilename() !== '') {
+                        $file_spec .= ';filename="' . self::escape_curl_form_quoted($p->getPostFilename()) . '"';
+                    }
+
+                    if ($p->getMimeType() !== '') {
+                        $file_spec .= ';type=' . str_replace(["\r", "\n", ';'], '', $p->getMimeType());
+                    }
+
+                    $config_lines[] = 'form = "' . self::escape_curl_config_value($file_spec) . '"';
                 } else {
                     return false;
                 }
             }
         }
 
-        $cmd .= " " . escapeshellarg($url) . " > /dev/null 2>&1 &";
+        $tmp_file = tempnam(sys_get_temp_dir(), 'tg_bg_');
+        if ($tmp_file === false) {
+            return false;
+        }
 
-        exec($cmd);
+        @chmod($tmp_file, 0600);
+
+        $written = file_put_contents($tmp_file, implode("\n", $config_lines) . "\n");
+        if ($written === false) {
+            @unlink($tmp_file);
+
+            return false;
+        }
+
+        $escaped_tmp = escapeshellarg($tmp_file);
+        $cmd = "sh -c 'curl --config \"\$1\" > /dev/null 2>&1; rm -f \"\$1\"' _ {$escaped_tmp} < /dev/null > /dev/null 2>&1 &";
+
+        $output = [];
+        $exit_code = 0;
+        exec($cmd, $output, $exit_code);
+
+        if ($exit_code !== 0) {
+            @unlink($tmp_file);
+
+            return false;
+        }
 
         return true;
+    }
+
+    /**
+     * Escape a value for placement inside double quotes in a curl --config file.
+     *
+     * @param string $value
+     *
+     * @return string
+     */
+    private static function escape_curl_config_value(string $value): string
+    {
+        return str_replace(
+            ['\\', '"', "\t", "\n", "\r", "\v"],
+            ['\\\\', '\\"', '\\t', '\\n', '\\r', '\\v'],
+            $value
+        );
+    }
+
+    /**
+     * Escape a value for placement inside double quotes within a curl --form directive.
+     *
+     * @param string $value
+     *
+     * @return string
+     */
+    private static function escape_curl_form_quoted(string $value): string
+    {
+        return str_replace(
+            ['\\', '"', "\r", "\n"],
+            ['\\\\', '\\"', '', ''],
+            $value
+        );
     }
 
     /**
