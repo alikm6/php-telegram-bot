@@ -27,6 +27,28 @@ class Telegram
         '91.108.4.0/22',
     ];
 
+    /**
+     * All official Telegram server, DC, link-preview crawler, and media-fetcher IPv4/IPv6 ranges.
+     *
+     * @see https://core.telegram.org/resources/cidr.txt
+     */
+    public const TELEGRAM_CIDRS = [
+        '91.108.4.0/22',
+        '91.108.8.0/22',
+        '91.108.12.0/22',
+        '91.108.16.0/22',
+        '91.108.20.0/22',
+        '91.108.56.0/22',
+        '91.105.192.0/23',
+        '149.154.160.0/20',
+        '185.76.151.0/24',
+        '2001:b28:f23d::/48',
+        '2001:b28:f23f::/48',
+        '2001:67c:4e8::/48',
+        '2001:b28:f23c::/48',
+        '2a0a:f280::/32',
+    ];
+
     private int $timeout = 60;
     private int $connect_timeout = 10;
 
@@ -4221,6 +4243,21 @@ class Telegram
             http_response_code(403);
             die('Forbidden');
         }
+    }
+
+    /**
+     * Restrict access to requests originating from any official Telegram IPv4/IPv6 range
+     * (suitable for link-preview/attach redirects and Bot API media download endpoints).
+     *
+     * Trusts only $_SERVER['REMOTE_ADDR'] and terminates with HTTP 403 Forbidden on failure.
+     *
+     * @param array $allowed_cidrs Allowed CIDR ranges (defaults to all official Telegram CIDRs).
+     *
+     * @return void
+     */
+    public static function limit_access_to_telegram_crawler(array $allowed_cidrs = self::TELEGRAM_CIDRS): void
+    {
+        self::limit_access_to_telegram_only(null, $allowed_cidrs);
     }
 
     /**

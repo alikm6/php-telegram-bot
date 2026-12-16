@@ -40,19 +40,19 @@ If you have set up a webhook for your bot, you can receive the information sent 
 $update = $tg->parseUpdate();
 ```
 
-For more security, if you want to process only requests sent from Telegram servers and reject other requests with HTTP `403 Forbidden`, call `limit_access_to_telegram_only()` at the beginning of your webhook or Telegram-only media endpoint:
+For more security, if you want to process only requests sent from Telegram servers and reject other requests with HTTP `403 Forbidden`:
 
 ```php
-// Check Telegram webhook IP ranges only (e.g. media endpoints)
-TelegramBot\Telegram::limit_access_to_telegram_only();
-
-// Defense-in-depth: check Telegram IP ranges AND X-Telegram-Bot-Api-Secret-Token
+// Webhook endpoint (strictest: official webhook IPv4 ranges + X-Telegram-Bot-Api-Secret-Token)
 TelegramBot\Telegram::limit_access_to_telegram_only(WEBHOOK_SECRET_TOKEN);
+
+// Link-preview / attach redirects & media URL endpoints (all official Telegram IPv4/IPv6 DC & crawler ranges)
+TelegramBot\Telegram::limit_access_to_telegram_crawler();
 ```
 
-This method trusts only `$_SERVER['REMOTE_ADDR']` (never spoofable `X-Forwarded-For` or `Client-IP` headers). When running behind a reverse proxy or CDN such as Cloudflare, restore the client IP at the web server level (for example via Nginx `set_real_ip_from`).
+Both methods trust only `$_SERVER['REMOTE_ADDR']` (never spoofable `X-Forwarded-For` or `Client-IP` headers). When running behind a reverse proxy or CDN such as Cloudflare, restore the client IP at the web server level (for example via Nginx `set_real_ip_from`).
 
-For custom logging or framework middleware, you can also use the pure boolean helpers directly:
+For custom logging or framework middleware, you can also use the pure boolean helpers and CIDR constants (`Telegram::TELEGRAM_WEBHOOK_CIDRS`, `Telegram::TELEGRAM_CIDRS`) directly:
 
 - `TelegramBot\Telegram::isTelegramIp(?string $ip = null, array $allowed_cidrs = Telegram::TELEGRAM_WEBHOOK_CIDRS): bool`
 - `TelegramBot\Telegram::verifyWebhookSecretToken(string $expected_token, ?string $provided_token = null): bool`
