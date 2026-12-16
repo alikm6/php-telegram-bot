@@ -17,6 +17,16 @@ use InvalidArgumentException;
  */
 class Telegram
 {
+    /**
+     * Official Telegram webhook IP ranges.
+     *
+     * @see https://core.telegram.org/bots/webhooks#the-short-version
+     */
+    public const TELEGRAM_WEBHOOK_CIDRS = [
+        '149.154.160.0/20',
+        '91.108.4.0/22',
+    ];
+
     private int $timeout = 60;
 
     private ?string $token;
@@ -3739,44 +3749,146 @@ class Telegram
     }
 
     /**
-     * Using this function, you can check whether the request sent to the server was from Telegram or not.
-     * If the request sent is not from the Telegram side, the script will stop.
+     * Check whether an IP address belongs to Telegram's webhook IP ranges.
+     *
+     * When $ip is omitted, only $_SERVER['REMOTE_ADDR'] is used (never spoofable
+     * forwarding headers such as HTTP_CLIENT_IP or HTTP_X_FORWARDED_FOR).
+     *
+     * @param string|null $ip
+     * @param array $allowed_cidrs
+     *
+     * @return bool
+     */
+    public static function isTelegramIp(?string $ip = null, array $allowed_cidrs = self::TELEGRAM_WEBHOOK_CIDRS): bool
+    {
+        if ($ip === null) {
+            $ip = isset($_SERVER['REMOTE_ADDR']) && is_string($_SERVER['REMOTE_ADDR'])
+                ? $_SERVER['REMOTE_ADDR']
+                : '';
+        }
+
+        if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+
+        foreach ($allowed_cidrs as $cidr) {
+            if (is_string($cidr) && self::ip_in_cidr($ip, $cidr)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Verify the X-Telegram-Bot-Api-Secret-Token header using a timing-safe comparison.
+     *
+     * Fails closed (returns false) if $expected_token is empty.
+     *
+     * @param string $expected_token
+     * @param string|null $provided_token
+     *
+     * @return bool
+     */
+    public static function verifyWebhookSecretToken(string $expected_token, ?string $provided_token = null): bool
+    {
+        if ($expected_token === '') {
+            return false;
+        }
+
+        if ($provided_token === null) {
+            $provided_token = isset($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])
+                && is_string($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])
+                ? $_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN']
+                : '';
+        }
+
+        if ($provided_token === '') {
+            return false;
+        }
+
+        return hash_equals($expected_token, $provided_token);
+    }
+
+    /**
+     * Restrict access to requests originating from Telegram webhook IP ranges
+     * and optionally verify the X-Telegram-Bot-Api-Secret-Token header.
+     *
+     * Trusts only $_SERVER['REMOTE_ADDR'] (restored by the web server when behind
+     * a reverse proxy/CDN such as Cloudflare) and terminates with HTTP 403 Forbidden
+     * on failure. Passing an empty string for $secret_token fails closed.
+     *
+     * @param string|null $secret_token Optional expected webhook secret token (null skips token check).
+     * @param array $allowed_cidrs Allowed CIDR ranges (defaults to official Telegram webhook CIDRs).
      *
      * @return void
      */
-    public static function limit_access_to_telegram_only()
+    public static function limit_access_to_telegram_only(
+        ?string $secret_token = null,
+        array $allowed_cidrs = self::TELEGRAM_WEBHOOK_CIDRS
+    ): void {
+        if (!self::isTelegramIp(null, $allowed_cidrs)) {
+            http_response_code(403);
+            die('Forbidden');
+        }
+
+        if ($secret_token !== null && !self::verifyWebhookSecretToken($secret_token)) {
+            http_response_code(403);
+            die('Forbidden');
+        }
+    }
+
+    /**
+     * Check whether an IP address (IPv4 or IPv6) falls within a CIDR block or matches a single IP.
+     *
+     * @param string $ip
+     * @param string $cidr
+     *
+     * @return bool
+     */
+    private static function ip_in_cidr(string $ip, string $cidr): bool
     {
-        $client = @$_SERVER['HTTP_CLIENT_IP'];
-        $forward = @$_SERVER['HTTP_X_FORWARDED_FOR'];
-        $remote = $_SERVER['REMOTE_ADDR'];
-
-        if (filter_var($client, FILTER_VALIDATE_IP)) {
-            $ipAddress = $client;
-        } elseif (filter_var($forward, FILTER_VALIDATE_IP)) {
-            $ipAddress = $forward;
+        if (strpos($cidr, '/') !== false) {
+            [$subnet, $prefix_str] = explode('/', $cidr, 2);
+            if (preg_match('/^\d+$/', $prefix_str) !== 1) {
+                return false;
+            }
+            $prefix_length = (int) $prefix_str;
         } else {
-            $ipAddress = $remote;
+            $subnet = $cidr;
+            $prefix_length = null;
         }
 
-        if (!isset($ipAddress)) {
-            die('Error. No ip detected!');
+        $ip_bin = @inet_pton($ip);
+        $subnet_bin = @inet_pton($subnet);
+
+        if ($ip_bin === false || $subnet_bin === false || strlen($ip_bin) !== strlen($subnet_bin)) {
+            return false;
         }
 
-        $ip = sprintf('%u', ip2long($ipAddress));
-
-        // 149.154.160.0/20	    =	149.154.160.0 ~ 149.154.175.255
-        // 91.108.4.0/22	    =	91.108.4.0 ~ 91.108.7.255
-        // The source of the above IPs: https://core.telegram.org/bots/webhooks#the-short-version
-        // Convert IP to number: https://ipconvertertools.com/ip-2-bin-hex-dec-converter
-
-        if (($ip >= 2509938688) && ($ip <= 2509942783)) { // ok
-            return;
+        $max_bits = strlen($ip_bin) * 8;
+        if ($prefix_length === null) {
+            $prefix_length = $max_bits;
         }
 
-        if (($ip >= 1533805568) && ($ip <= 1533806591)) { // ok
-            return;
+        if ($prefix_length < 0 || $prefix_length > $max_bits) {
+            return false;
         }
 
-        die('Error. You have not Telegram valid IP.');
+        $full_bytes = intdiv($prefix_length, 8);
+        $remaining_bits = $prefix_length % 8;
+
+        if ($full_bytes > 0 && substr($ip_bin, 0, $full_bytes) !== substr($subnet_bin, 0, $full_bytes)) {
+            return false;
+        }
+
+        if ($remaining_bits > 0) {
+            $mask = (0xFF << (8 - $remaining_bits)) & 0xFF;
+            if ((ord($ip_bin[$full_bytes]) & $mask) !== (ord($subnet_bin[$full_bytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
