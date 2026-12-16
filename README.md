@@ -1,173 +1,285 @@
 # PHP Telegram Bot API
 
-This is a simple PHP package that provides an easy-to-use interface for the Telegram Bot API (https://core.telegram.org/bots). It is compliant with the November 22, 2026 Telegram Bot API update (version 10.5) and supports sending multiple requests at once.
+A strict PHP 8.3+ client for the [Telegram Bot API](https://core.telegram.org/bots/api) (Bot API **10.5**, Client **v2.0.0**) with typed options, structured exceptions, concurrent batching, and webhook security helpers.
 
 ## Requirements
 
-To use PHP Telegram Bot API, you need the following:
-
-- PHP 7.4 or higher (64-bit PHP required for 64-bit Telegram user and chat IDs)
-- MultiCurl and exec must be enabled in PHP
+- **PHP `^8.3`** (64-bit PHP recommended for 64-bit Telegram user and chat IDs)
+- **`ext-curl`** and **`ext-json`**
+- **`php-curl-class/php-curl-class` `^13.0`**
+- `exec()` enabled and `curl` CLI available on `PATH` (only required when using `RequestOptions::background()`)
 - Composer
 
 ## Installation
 
-To install the package, use Composer:
-
 ```console
-composer require alikm6/php-telegram-bot:^1.6.105
+composer require alikm6/php-telegram-bot:^2.0
 ```
 
-If you encounter error `it does not match your minimum-stability` during installation, run the following commands and try again:
-
-```console
-composer config minimum-stability dev
-composer config prefer-stable true
-```
-
-## Usage
-
-To use this package, you first need to create a Telegram object as follows:
+## Quick Start
 
 ```php
-$tg = new TelegramBot\Telegram('your-bot-token');
+<?php
+
+declare(strict_types=1);
+
+use TelegramBot\RequestOptions;
+use TelegramBot\ReturnType;
+use TelegramBot\Telegram;
+
+$tg = new Telegram('123456789:your-bot-token');
+
+// Optionally set client-wide default RequestOptions:
+$tg = new Telegram(
+    '123456789:your-bot-token',
+    new RequestOptions(returnType: ReturnType::ResultObject),
+);
+
+$me = $tg->getMe();
 ```
 
-### Parse Update
-If you have set up a webhook for your bot, you can receive the information sent from Telegram to the server in the form of an array using the following code:
+### `ReturnType` and `RequestOptions`
+
+Every Bot API method accepts an optional `?RequestOptions $options = null` argument to override the client's default `RequestOptions`:
 
 ```php
-$update = $tg->parseUpdate();
-// $tg->update_from (?int), $tg->update_from_chat (?int), $tg->getBotId() (?int)
+use TelegramBot\RequestOptions;
+use TelegramBot\ReturnType;
+
+$options = new RequestOptions(
+    returnType: ReturnType::ResultArray, // default
+    runInBackground: false,              // default
+);
+
+// Fluent immutable helpers:
+$asObject = $options->withReturnType(ReturnType::ResultObject);
+$inBackground = RequestOptions::background(); // returns null immediately
 ```
 
-For more security, if you want to process only requests sent from Telegram servers and reject other requests with HTTP `403 Forbidden`:
+Available `TelegramBot\ReturnType` cases:
+
+| Case | Value | Returned value on success |
+|---|---|---|
+| `ReturnType::ResultArray` | `'result_array'` | Decoded `result` field as an associative `array` (default) |
+| `ReturnType::ResultObject` | `'result_object'` | Decoded `result` field as `stdClass` / scalar / `array` |
+| `ReturnType::RawResponse` | `'response'` | Raw JSON response `string` |
+| `ReturnType::ResponseArray` | `'response_array'` | Full decoded Telegram response envelope (`ok`, `result`, ...) as an `array` |
+| `ReturnType::ResponseObject` | `'response_object'` | Full decoded Telegram response envelope as `stdClass` |
+
+## Calling Bot API Methods
+
+All 194 Telegram Bot API methods follow the signature `(array $parameters = [], ?RequestOptions $options = null): mixed`:
 
 ```php
-// Webhook endpoint (strictest: official webhook IPv4 ranges + X-Telegram-Bot-Api-Secret-Token)
-TelegramBot\Telegram::limit_access_to_telegram_only(WEBHOOK_SECRET_TOKEN);
+use CURLFile;
+use TelegramBot\RequestOptions;
+use TelegramBot\ReturnType;
 
-// Link-preview / attach redirects & media URL endpoints (all official Telegram IPv4/IPv6 DC & crawler ranges)
-TelegramBot\Telegram::limit_access_to_telegram_crawler();
-```
-
-Both methods trust only `$_SERVER['REMOTE_ADDR']` (never spoofable `X-Forwarded-For` or `Client-IP` headers). When running behind a reverse proxy or CDN such as Cloudflare, restore the client IP at the web server level (for example via Nginx `set_real_ip_from`).
-
-For custom logging or framework middleware, you can also use the pure boolean helpers and CIDR constants (`Telegram::TELEGRAM_WEBHOOK_CIDRS`, `Telegram::TELEGRAM_CIDRS`) directly:
-
-- `TelegramBot\Telegram::isTelegramIp(?string $ip = null, array $allowed_cidrs = Telegram::TELEGRAM_WEBHOOK_CIDRS): bool`
-- `TelegramBot\Telegram::verifyWebhookSecretToken(string $expected_token, ?string $provided_token = null): bool`
-
-### Use of methods
-You can use any of the Telegram Bot API methods, for example:
-
-```php
-$m = $tg->sendMessage([
-      'chat_id' => 1233456,
-      'text' => "Hello World"
+// Send a text message (default: ResultArray)
+$message = $tg->sendMessage([
+    'chat_id' => 123456789,
+    'text' => 'Hello from v2.0!',
 ]);
-```
 
-See https://core.telegram.org/bots/api for more information about available methods.
-
-Nested array parameters (such as `reply_markup`, `reply_parameters`, `ephemeral_message_parameters`, `rich_message`, `permissions`, `commands`, etc.) are automatically JSON-encoded before being sent, so you can pass either raw PHP arrays or pre-encoded JSON strings.
-
-Each method can receive an optional array of options for API requests:
-
-```php
-$options = [
-    'send_error' => true,  // If set to true, errors will be sent to the specified chat ID as a Telegram message.
-    'run_in_background' => false,  // If set to true, requests will be processed in the background and responses will not be returned to the caller.
-    'return' => 'result_array',  // The type of result to return from API requests.
-    'multi' => false,  // Set to true to explicitly send a batch of multiple requests (allows custom string keys).
-];
-```
-
-The `return` option can have the following values:
-
-- `result_array`: The 'result' key of the Telegram API response will be returned as an associative array.
-- `result_object`: The 'result' key of the Telegram API response will be returned as an object.
-- `response`: The raw response from the Telegram API will be returned as a string.
-- `response_array`: The raw response from the Telegram API will be returned as an associative array.
-- `response_object`: The raw response from the Telegram API will be returned as an object.
-
-If `$options` is not set, then the default options will be applied.
-
-### Sending Requests Simultaneously
-
-To send several requests simultaneously, you can pass a list of requests to the method:
-
-```php
-$ms = $tg->sendMessage([
-     [
-          'chat_id' => 1233456,
-          'text' => "Message 1"
-     ],  [
-          'chat_id' => 654321,
-          'text' => "Message 2"
-     ]
+// Upload a file using CURLFile (booleans & nested arrays are normalized automatically)
+$photo = $tg->sendPhoto([
+    'chat_id' => 123456789,
+    'photo' => new CURLFile('/path/to/photo.jpg'),
+    'disable_notification' => true,
+    'reply_markup' => Telegram::inlineKeyboardMarkup([
+        [['text' => 'Open', 'url' => 'https://core.telegram.org/bots/api']],
+    ]),
 ]);
+
+// Override return type for a single call
+$responseObj = $tg->getMe(
+    options: new RequestOptions(returnType: ReturnType::ResponseObject),
+);
+
+// Fire-and-forget background request (returns null immediately)
+$tg->sendChatAction(
+    ['chat_id' => 123456789, 'action' => 'typing'],
+    RequestOptions::background(),
+);
 ```
 
-If you want custom string keys in the returned responses array, pass `'multi' => true` in `$options`:
+## Concurrent Batching (`sendBatch()`)
+
+Use `sendBatch()` to dispatch multiple requests for the same Bot API method concurrently via `MultiCurl`. Original `int|string` keys are preserved in both the returned results and any `TelegramBatchException`:
 
 ```php
-$ms = $tg->sendMessage([
-     'first' => [
-          'chat_id' => 1233456,
-          'text' => "Message 1"
-     ],
-     'second' => [
-          'chat_id' => 654321,
-          'text' => "Message 2"
-     ]
-], ['multi' => true]);
-```
+use TelegramBot\Exception\TelegramBatchException;
 
-### Static Helpers
-
-Helper methods are available for building common JSON-encoded Telegram objects:
-
-- `Telegram::replyKeyboardMarkup(array $parameters)`
-- `Telegram::inlineKeyboardMarkup(array $parameters)`
-- `Telegram::replyKeyboardRemove(array $parameters = [])`
-- `Telegram::forceReply(array $parameters = [])`
-- `Telegram::replyParameters(array $parameters)`
-- `Telegram::linkPreviewOptions(array $parameters = [])`
-- `Telegram::disableLinkPreview()`
-- `Telegram::ephemeralMessageParameters(array $parameters)`
-- `Telegram::inputRichMessage(array $parameters)`
-
-### Configuration & File Downloads
-
-```php
-$tg->setTimeout(60)
-   ->setConnectTimeout(10)
-   ->setApiUrl('http://127.0.0.1:8081') // Self-hosted Local Bot API Server
-   ->useTestEnvironment(false)
-   ->setProxy('socks5h://127.0.0.1:1080'); // Or setProxy(null) to disable
-
-// Build file download URL from getFile() result
-$file = $tg->getFile(['file_id' => $file_id]);
-$download_url = $tg->getFileUrl($file['file_path']);
-```
-
-### Error Observability
-
-You can inspect the last API error or raw response even when using the default `'return' => 'result_array'` mode, or register an `onError` callback (runs independently of `send_error`):
-
-```php
-$tg->onError(function (array $error) {
-    error_log(sprintf('[%s] %s: %s', $error['method'], $error['error_code'] ?? 'n/a', $error['description']));
-});
-
-$res = $tg->sendMessage(['chat_id' => 123, 'text' => 'Hi'], ['send_error' => false]);
-if ($res === false) {
-    $error = $tg->getLastError();       // ['method', 'error_code', 'description', 'parameters', 'raw_response', 'request_key']
-    $raw   = $tg->getLastResponse();    // Raw JSON/string response
+try {
+    $results = $tg->sendBatch('sendMessage', [
+        'alice' => ['chat_id' => 111111, 'text' => 'Message 1'],
+        'bob' => ['chat_id' => 222222, 'text' => 'Message 2'],
+    ]);
+} catch (TelegramBatchException $e) {
+    // Successful items remain accessible under their original keys:
+    $succeeded = $e->getResults(); // e.g. ['alice' => [...]]
+    $failed = $e->getErrors();     // e.g. ['bob' => TelegramApiException]
 }
 ```
 
+## Error Handling & Observability
+
+In v2.0.0, failed API and transport calls throw typed exceptions extending `TelegramBot\Exception\TelegramException` (which extends `\RuntimeException`):
+
+- `TelegramBot\Exception\TelegramApiException` — Telegram returned JSON with `"ok": false` (even on HTTP 4xx/5xx):
+  - Properties: `$method`, `$errorCode`, `$responseParameters`, `$rawResponse`, `$decodedResponse`
+  - Helpers: `getRetryAfter(): ?int`, `getMigrateToChatId(): ?int`
+- `TelegramBot\Exception\TelegramTransportException` — cURL/network failure, invalid/empty response, JSON encode/decode failure, or background dispatch failure:
+  - Properties: `$method`, `$errorCode`, `$rawResponse`
+- `TelegramBot\Exception\TelegramBatchException` — one or more requests in `sendBatch()` failed:
+  - Properties & getters: `$method`, `$results` / `getResults()`, `$errors` / `getErrors()`
+- `TelegramBot\Exception\TelegramSecurityException` — thrown by `assertTelegramWebhook()` and `assertTelegramCrawler()`
+
+You can also register an `onError` listener and inspect the last error/response:
+
+```php
+use TelegramBot\Exception\TelegramApiException;
+use TelegramBot\Exception\TelegramException;
+use TelegramBot\Exception\TelegramTransportException;
+
+$tg->onError(function (TelegramException $error): void {
+    error_log(sprintf('[%s] %s', $error->getCode(), $error->getMessage()));
+});
+
+try {
+    $tg->sendMessage(['chat_id' => 123456789, 'text' => 'Hi']);
+} catch (TelegramApiException $e) {
+    $retryAfter = $e->getRetryAfter();
+    $migrateTo = $e->getMigrateToChatId();
+} catch (TelegramTransportException $e) {
+    $raw = $tg->getLastResponse();
+    $lastError = $tg->getLastError();
+}
+```
+
+## Webhook Parsing
+
+`parseUpdate(?array $update = null): ?array` reads `php://input` (or accepts an already-decoded update array), returns `null` when empty or invalid JSON, and extracts the user ID and chat ID:
+
+```php
+$update = $tg->parseUpdate();
+if ($update !== null) {
+    $userId = $tg->getUpdateUserId(); // ?int
+    $chatId = $tg->getUpdateChatId(); // ?int
+    $botId = $tg->getBotId();        // ?int
+}
+```
+
+## Webhook & Crawler Security Helpers
+
+None of the v2.0.0 security helpers call `die()` or `exit()`. Use the assertion helpers to fail with `TelegramSecurityException` (so your framework or entrypoint controls the HTTP response), or use the boolean predicates directly:
+
+```php
+use TelegramBot\Exception\TelegramSecurityException;
+use TelegramBot\Telegram;
+
+// Assert both official webhook IPv4 range and X-Telegram-Bot-Api-Secret-Token header:
+try {
+    Telegram::assertTelegramWebhook(secretToken: $_ENV['WEBHOOK_SECRET']);
+} catch (TelegramSecurityException $e) {
+    http_response_code(403);
+    exit;
+}
+
+// Assert official Telegram DC / link-preview crawler IPv4/IPv6 ranges:
+Telegram::assertTelegramCrawler();
+```
+
+Available constants and static methods:
+
+- `Telegram::TELEGRAM_WEBHOOK_CIDRS` — official webhook IPv4 CIDR list
+- `Telegram::TELEGRAM_CIDRS` — all official Telegram server, DC, and crawler IPv4/IPv6 CIDRs
+- `Telegram::assertTelegramWebhook(?string $secretToken = null, ?string $ip = null, array $allowedCidrs = Telegram::TELEGRAM_WEBHOOK_CIDRS): void`
+- `Telegram::assertTelegramCrawler(?string $ip = null, array $allowedCidrs = Telegram::TELEGRAM_CIDRS): void`
+- `Telegram::isTelegramIp(?string $ip = null, array $allowedCidrs = Telegram::TELEGRAM_WEBHOOK_CIDRS): bool`
+- `Telegram::isTelegramCrawlerIp(?string $ip = null, array $allowedCidrs = Telegram::TELEGRAM_CIDRS): bool`
+- `Telegram::verifyWebhookSecretToken(string $expectedToken, ?string $providedToken = null): bool`
+- `Telegram::isTelegramWebhook(?string $secretToken = null, ?string $ip = null, array $allowedCidrs = Telegram::TELEGRAM_WEBHOOK_CIDRS): bool`
+
+When `$ip` is `null`, only `$_SERVER['REMOTE_ADDR']` is inspected (never spoofable `X-Forwarded-For` or `Client-IP` headers). Behind a reverse proxy or CDN, configure your web server (e.g., Nginx `set_real_ip_from`) to restore the client IP.
+
+## Typed Static Array Builders
+
+Static builders accept typed PHP 8.3 parameters (ideal with named arguments), omit `null` optional keys, and return `array<string, mixed>` ready to pass directly to API methods:
+
+```php
+use TelegramBot\Telegram;
+
+$tg->sendMessage([
+    'chat_id' => 123456789,
+    'text' => 'Choose an option:',
+    'reply_markup' => Telegram::replyKeyboardMarkup(
+        keyboard: [[['text' => 'Option A'], ['text' => 'Option B']]],
+        resizeKeyboard: true,
+        oneTimeKeyboard: true,
+    ),
+    'reply_parameters' => Telegram::replyParameters(
+        messageId: 42,
+        allowSendingWithoutReply: true,
+    ),
+    'link_preview_options' => Telegram::disableLinkPreview(),
+]);
+```
+
+Available builders:
+
+- `Telegram::replyKeyboardMarkup(array $keyboard, ?bool $isPersistent = null, ?bool $resizeKeyboard = null, ?bool $oneTimeKeyboard = null, ?string $inputFieldPlaceholder = null, ?bool $selective = null): array`
+- `Telegram::inlineKeyboardMarkup(array $inlineKeyboard): array`
+- `Telegram::replyKeyboardRemove(?bool $selective = null): array`
+- `Telegram::forceReply(?string $inputFieldPlaceholder = null, ?bool $selective = null): array`
+- `Telegram::replyParameters(int $messageId, int|string|null $chatId = null, ?bool $allowSendingWithoutReply = null, ?string $quote = null, ?string $quoteParseMode = null, ?array $quoteEntities = null, ?int $quotePosition = null, ?int $checklistTaskId = null): array`
+- `Telegram::linkPreviewOptions(?bool $isDisabled = null, ?string $url = null, ?bool $preferSmallMedia = null, ?bool $preferLargeMedia = null, ?bool $showAboveText = null): array`
+- `Telegram::disableLinkPreview(): array`
+
+## Configuration & File Downloads
+
+```php
+$tg->setTimeout(60)
+    ->setConnectTimeout(10)
+    ->setApiUrl('http://127.0.0.1:8081') // Self-hosted Local Bot API Server
+    ->useTestEnvironment(false)
+    ->setProxy('socks5h://127.0.0.1', 1080); // Pass null to clear proxy
+
+$file = $tg->getFile(['file_id' => $fileId]);
+$downloadUrl = $tg->getFileUrl($file['file_path']);
+$botId = $tg->getBotId();
+```
+
+## Development Checks
+
+Run the full quality and test suite:
+
+```console
+composer check
+```
+
+Or run individual checks:
+
+- `composer lint` — PHP parallel syntax lint (`src/` and `tests/`)
+- `composer analyse` — PHPStan static analysis (`level: max`, PHP 8.3)
+- `composer format:check` — Laravel Pint PER coding style check (`composer format` to fix)
+- `composer test` — PHPUnit 11 test suite
+
+## Upgrading from v1.x to v2.0
+
+| Area | v1.x | v2.0.0 |
+|---|---|---|
+| PHP & HTTP client | PHP `>=7.4`, `php-curl-class` v9 | PHP `^8.3` (`strict_types=1`), `php-curl-class` `^13.0` |
+| Request options | Associative array (`['return' => 'result_object', 'run_in_background' => true]`) + `validate_options()` | `RequestOptions` + `ReturnType` enum (`new RequestOptions(ReturnType::ResultObject)`, `RequestOptions::background()`) |
+| Error handling | Returned `false`; `send_error` / `$ch_error_id` / `dispatch_send_error()` / `truncate_text()` | Throws `TelegramApiException`, `TelegramTransportException`, `TelegramBatchException`, `TelegramSecurityException`; `send_error` removed |
+| `onError()` & `getLastError()` | Received/returned `array` | `onError(callable(TelegramException): void)`, `getLastError(): ?TelegramException` |
+| Concurrent batching | List auto-detection or `'multi' => true` in API methods | Explicit `$tg->sendBatch($method, $requests, ?RequestOptions $options)` |
+| Update IDs | Public properties `$tg->update_from`, `$tg->update_from_chat` | Encapsulated getters `$tg->getUpdateUserId()`, `$tg->getUpdateChatId()` |
+| `parseUpdate()` | Returned `false` on empty/invalid input | Returns `?array` (`null` on empty/invalid input) |
+| Security helpers | `limit_access_to_telegram_only()` / `limit_access_to_telegram_crawler()` called `die()` / `exit()` | `assertTelegramWebhook()` / `assertTelegramCrawler()` throw `TelegramSecurityException` |
+| Static builders | Returned JSON strings; forced `'selective' => false`; included `ephemeralMessageParameters()` & `inputRichMessage()` | Typed named-argument methods returning `array`; removed `encode_json()`, `ephemeralMessageParameters()`, `inputRichMessage()` |
+| Naming | Mixed `snake_case` and `camelCase` | 100% `camelCase` methods, parameters, and private properties (Bot API method & parameter payload keys unchanged) |
+
 ## License
 
-This package is licensed under the MIT License. See the LICENSE file for details.
+This package is licensed under the MIT License. See the `LICENSE` file for details.

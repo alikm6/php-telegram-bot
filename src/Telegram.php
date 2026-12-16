@@ -1,16 +1,26 @@
 <?php
 
+declare(strict_types=1);
+
 namespace TelegramBot;
 
+use Closure;
+use Curl\Curl;
 use Curl\MultiCurl;
 use CURLFile;
-use ErrorException;
 use InvalidArgumentException;
+use JsonException;
+use SensitiveParameter;
+use TelegramBot\Exception\TelegramApiException;
+use TelegramBot\Exception\TelegramBatchException;
+use TelegramBot\Exception\TelegramException;
+use TelegramBot\Exception\TelegramSecurityException;
+use TelegramBot\Exception\TelegramTransportException;
 
 /**
  * Class representing a Telegram Bot API client.
  *
- * Class Version: 1.5.105
+ * Class Version: 2.0.0
  * Telegram API Version: 10.5
  *
  * @package TelegramBot
@@ -22,7 +32,7 @@ class Telegram
      *
      * @see https://core.telegram.org/bots/webhooks#the-short-version
      */
-    public const TELEGRAM_WEBHOOK_CIDRS = [
+    public const array TELEGRAM_WEBHOOK_CIDRS = [
         '149.154.160.0/20',
         '91.108.4.0/22',
     ];
@@ -32,7 +42,7 @@ class Telegram
      *
      * @see https://core.telegram.org/resources/cidr.txt
      */
-    public const TELEGRAM_CIDRS = [
+    public const array TELEGRAM_CIDRS = [
         '91.108.4.0/22',
         '91.108.8.0/22',
         '91.108.12.0/22',
@@ -50,114 +60,60 @@ class Telegram
     ];
 
     private int $timeout = 60;
-    private int $connect_timeout = 10;
+    private int $connectTimeout = 10;
 
-    private ?string $token;
-    private ?string $ch_error_id;
-    private string $api_url = 'https://api.telegram.org';
-    private bool $test_environment = false;
+    private string $token;
+    private string $apiUrl = 'https://api.telegram.org';
+    private bool $testEnvironment = false;
     private ?string $proxy = null;
-    private ?int $proxy_port = null;
-    private ?string $proxy_username = null;
-    private ?string $proxy_password = null;
-    private ?string $last_response = null;
-    private ?array $last_error = null;
-    /** @var callable|null */
-    private $error_handler = null;
-    private bool $dispatching_error = false;
-    public ?int $update_from = null;
-    public ?int $update_from_chat = null;
-
-    private array $default_options = [
-        'send_error' => true,
-        'run_in_background' => false,
-        'return' => 'result_array', //result_array, result_object, response, response_array, response_object
-        'multi' => false,
-    ];
-
-    private MultiCurl $MultiCurl;
+    private ?int $proxyPort = null;
+    private ?string $proxyUsername = null;
+    private ?string $proxyPassword = null;
+    private ?string $lastResponse = null;
+    private ?TelegramException $lastError = null;
+    /** @var (Closure(TelegramException): void)|null */
+    private ?Closure $errorHandler = null;
+    private ?int $updateUserId = null;
+    private ?int $updateChatId = null;
+    private RequestOptions $defaultOptions;
+    private MultiCurl $multiCurl;
 
     /**
-     * Constructor method for the Telegram class.
+     * Create a new Telegram Bot API client.
      *
-     * @param string|null $token The bot token to use for API requests.
-     * @param mixed|null $ch_error_id The chat ID to send error messages to, or null to disable error reporting.
-     * @param array $default_options An optional array of default options for API requests.
-     *  $default_options can contain the following keys:
-     *    - send_error (bool): If set to true, errors will be sent to the specified chat ID as a Telegram message.
-     *    - run_in_background (bool): If set to true, requests will be processed in the background and responses will not be returned to the caller.
-     *    - return (string): The type of result to return from API requests. Valid values are:
-     *      - 'result_array': The 'result' key of the Telegram API response will be returned as an associative array.
-     *      - 'result_object': The 'result' key of the Telegram API response will be returned as an object.
-     *      - 'response': The raw response from the Telegram API will be returned as a string.
-     *      - 'response_array': The raw response from the Telegram API will be returned as an associative array.
-     *      - 'response_object': The raw response from the Telegram API will be returned as an object.
-     *    - multi (bool): If set to true, $parameters is explicitly treated as a batch of multiple requests (allows custom string keys).
+     * @throws InvalidArgumentException If the bot token is empty.
      */
-    public function __construct(?string $token = null, $ch_error_id = null, array $default_options = [])
-    {
-        $this->token = $token;
-        $this->ch_error_id = $ch_error_id !== null ? (string) $ch_error_id : null;
-
-        $this->validate_options($default_options);
-
-        foreach ($default_options as $key => $val) {
-            $this->default_options[$key] = $val;
+    public function __construct(
+        #[SensitiveParameter]
+        string $token,
+        RequestOptions $defaultOptions = new RequestOptions(),
+    ) {
+        $trimmedToken = trim($token);
+        if ($trimmedToken === '') {
+            throw new InvalidArgumentException('Bot token cannot be empty.');
         }
 
-        $this->MultiCurl = new MultiCurl();
-        $this->MultiCurl->setTimeout($this->timeout);
-        $this->MultiCurl->setConnectTimeout($this->connect_timeout);
+        $this->token = $trimmedToken;
+        $this->defaultOptions = $defaultOptions;
+
+        $this->multiCurl = new MultiCurl();
+        $this->multiCurl->setTimeout($this->timeout);
+        $this->multiCurl->setConnectTimeout($this->connectTimeout);
     }
 
     /**
-     * @param array $options
+     * Set the total request timeout in seconds (applies to both MultiCurl and background requests).
      *
-     * @return void
-     */
-    private function validate_options(array $options): void
-    {
-        foreach ($options as $key => $val) {
-            if ($key === 'send_error') {
-                if (!is_bool($val)) {
-                    throw new InvalidArgumentException("Invalid send_error option.");
-                }
-            } elseif ($key === 'run_in_background') {
-                if (!is_bool($val)) {
-                    throw new InvalidArgumentException("Invalid run_in_background option.");
-                }
-            } elseif ($key === 'multi') {
-                if (!is_bool($val)) {
-                    throw new InvalidArgumentException("Invalid multi option.");
-                }
-            } elseif ($key === 'return') {
-                if (
-                    !in_array($val, [
-                        'result_array',
-                        'result_object',
-                        'response',
-                        'response_array',
-                        'response_object',
-                    ], true)
-                ) {
-                    throw new InvalidArgumentException("Invalid return option.");
-                }
-            } else {
-                throw new InvalidArgumentException("Invalid options.");
-            }
-        }
-    }
-
-    /**
-     * @param int $timeout
-     *
-     * @return $this
+     * @throws InvalidArgumentException If $timeout is less than 1.
      */
     public function setTimeout(int $timeout): self
     {
-        $this->timeout = max(1, $timeout);
+        if ($timeout < 1) {
+            throw new InvalidArgumentException('Timeout must be at least 1 second.');
+        }
 
-        $this->MultiCurl->setTimeout($this->timeout);
+        $this->timeout = $timeout;
+        $this->multiCurl->setTimeout($this->timeout);
 
         return $this;
     }
@@ -165,15 +121,16 @@ class Telegram
     /**
      * Set the connection timeout in seconds (applies to both MultiCurl and background requests).
      *
-     * @param int $timeout
-     *
-     * @return $this
+     * @throws InvalidArgumentException If $timeout is less than 1.
      */
     public function setConnectTimeout(int $timeout): self
     {
-        $this->connect_timeout = max(1, $timeout);
+        if ($timeout < 1) {
+            throw new InvalidArgumentException('Connect timeout must be at least 1 second.');
+        }
 
-        $this->MultiCurl->setConnectTimeout($this->connect_timeout);
+        $this->connectTimeout = $timeout;
+        $this->multiCurl->setConnectTimeout($this->connectTimeout);
 
         return $this;
     }
@@ -181,33 +138,32 @@ class Telegram
     /**
      * Set a custom Bot API base URL (e.g. for a self-hosted Local Bot API Server).
      *
-     * @param string $api_url
-     *
-     * @return $this
+     * @throws InvalidArgumentException If the URL is invalid or does not use http/https.
      */
-    public function setApiUrl(string $api_url): self
+    public function setApiUrl(string $apiUrl): self
     {
-        $api_url = rtrim(trim($api_url), '/');
+        $apiUrl = rtrim(trim($apiUrl), '/');
 
-        if ($api_url === '' || filter_var($api_url, FILTER_VALIDATE_URL) === false) {
-            throw new InvalidArgumentException("Invalid API URL.");
+        if ($apiUrl === '' || filter_var($apiUrl, FILTER_VALIDATE_URL) === false) {
+            throw new InvalidArgumentException('Invalid API URL.');
         }
 
-        $this->api_url = $api_url;
+        $scheme = parse_url($apiUrl, PHP_URL_SCHEME);
+        if (!is_string($scheme) || !in_array(strtolower($scheme), ['http', 'https'], true)) {
+            throw new InvalidArgumentException('API URL must use the http or https scheme.');
+        }
+
+        $this->apiUrl = $apiUrl;
 
         return $this;
     }
 
     /**
      * Enable or disable Telegram's test environment (/bot<token>/test/<method>).
-     *
-     * @param bool $enabled
-     *
-     * @return $this
      */
     public function useTestEnvironment(bool $enabled = true): self
     {
-        $this->test_environment = $enabled;
+        $this->testEnvironment = $enabled;
 
         return $this;
     }
@@ -217,33 +173,46 @@ class Telegram
      *
      * Pass null or an empty string to disable the proxy.
      *
-     * @param string|null $proxy Proxy host or URL (e.g. 'http://127.0.0.1:8080' or 'socks5h://127.0.0.1:1080').
-     * @param int|null $port Optional proxy port if not included in $proxy.
-     * @param string|null $username Optional proxy username.
-     * @param string|null $password Optional proxy password.
-     *
-     * @return $this
+     * @throws InvalidArgumentException If $port is outside 1..65535.
      */
-    public function setProxy(?string $proxy, ?int $port = null, ?string $username = null, ?string $password = null): self
-    {
-        if ($proxy === null || $proxy === '') {
+    public function setProxy(
+        ?string $proxy,
+        ?int $port = null,
+        ?string $username = null,
+        #[SensitiveParameter]
+        ?string $password = null,
+    ): self {
+        if ($proxy === null || trim($proxy) === '') {
             $this->proxy = null;
-            $this->proxy_port = null;
-            $this->proxy_username = null;
-            $this->proxy_password = null;
+            $this->proxyPort = null;
+            $this->proxyUsername = null;
+            $this->proxyPassword = null;
 
-            $this->MultiCurl->setOpt(CURLOPT_PROXY, '');
-            $this->MultiCurl->setOpt(CURLOPT_PROXYUSERPWD, '');
+            $this->multiCurl->setOpt(CURLOPT_PROXY, '');
+            $this->multiCurl->setOpt(CURLOPT_PROXYPORT, 0);
+            $this->multiCurl->setOpt(CURLOPT_PROXYUSERPWD, '');
 
             return $this;
         }
 
-        $this->proxy = $proxy;
-        $this->proxy_port = $port;
-        $this->proxy_username = $username;
-        $this->proxy_password = $password;
+        if ($port !== null && ($port < 1 || $port > 65535)) {
+            throw new InvalidArgumentException('Proxy port must be between 1 and 65535.');
+        }
 
-        $this->MultiCurl->setProxy($proxy, $port, $username, $password);
+        $proxy = trim($proxy);
+
+        $this->proxy = $proxy;
+        $this->proxyPort = $port;
+        $this->proxyUsername = $username;
+        $this->proxyPassword = $password;
+
+        $this->multiCurl->setOpt(CURLOPT_PROXYPORT, 0);
+        $this->multiCurl->setOpt(CURLOPT_PROXYUSERPWD, '');
+        $this->multiCurl->setProxy($proxy, $port, $username, $password);
+
+        if ($username !== null && $password === null) {
+            $this->multiCurl->setOpt(CURLOPT_PROXYUSERPWD, $username);
+        }
 
         return $this;
     }
@@ -251,166 +220,156 @@ class Telegram
     /**
      * Register (or clear with null) a callback invoked on every API or transport error.
      *
-     * Independent of the 'send_error' option; receives the structured error array.
-     *
-     * @param callable|null $handler
-     *
-     * @return $this
+     * @param (callable(TelegramException): void)|null $handler
      */
     public function onError(?callable $handler): self
     {
-        $this->error_handler = $handler;
+        $this->errorHandler = $handler !== null ? Closure::fromCallable($handler) : null;
 
         return $this;
     }
 
     /**
      * Get the raw response string from the most recent synchronous API call.
-     *
-     * @return string|null
      */
     public function getLastResponse(): ?string
     {
-        return $this->last_response;
+        return $this->lastResponse;
     }
 
     /**
-     * Get structured error details from the most recent synchronous API call, or null if it succeeded.
-     *
-     * Keys: method, error_code, description, parameters, raw_response, request_key.
-     *
-     * @return array|null
+     * Get the exception from the most recent API or batch call, or null if it succeeded.
      */
-    public function getLastError(): ?array
+    public function getLastError(): ?TelegramException
     {
-        return $this->last_error;
+        return $this->lastError;
+    }
+
+    /**
+     * Get the user ID extracted by the most recent parseUpdate() call.
+     */
+    public function getUpdateUserId(): ?int
+    {
+        return $this->updateUserId;
+    }
+
+    /**
+     * Get the chat ID extracted by the most recent parseUpdate() call.
+     */
+    public function getUpdateChatId(): ?int
+    {
+        return $this->updateChatId;
     }
 
     /**
      * Build the full download URL for a file_path returned by getFile().
      *
-     * @param string $file_path
-     *
-     * @return string
-     *
-     * @throws ErrorException
+     * @throws InvalidArgumentException If $filePath is empty.
      */
-    public function getFileUrl(string $file_path): string
+    public function getFileUrl(string $filePath): string
     {
-        if (empty($this->token)) {
-            throw new ErrorException("Token is empty.");
+        $trimmedPath = ltrim(trim($filePath), '/');
+        if ($trimmedPath === '') {
+            throw new InvalidArgumentException('File path cannot be empty.');
         }
 
-        $test_prefix = $this->test_environment ? '/test' : '';
+        $testPrefix = $this->testEnvironment ? '/test' : '';
 
-        return "{$this->api_url}/file/bot{$this->token}{$test_prefix}/" . ltrim($file_path, '/');
-    }
-
-    public function getBotId(): ?int
-    {
-        if (empty($this->token) || strpos($this->token, ':') === false) {
-            return null;
-        }
-
-        $tmp = explode(':', $this->token, 2);
-
-        return preg_match('/^\d+$/', $tmp[0]) === 1 ? (int) $tmp[0] : null;
+        return "{$this->apiUrl}/file/bot{$this->token}{$testPrefix}/{$trimmedPath}";
     }
 
     /**
-     * @param array|null $update
-     *
-     * @return false|array
+     * Extract the numeric bot ID from the configured bot token, or null if malformed.
      */
-    public function parseUpdate(?array $update = null)
+    public function getBotId(): ?int
     {
-        if (empty($update)) {
+        if (!str_contains($this->token, ':')) {
+            return null;
+        }
+
+        [$botId] = explode(':', $this->token, 2);
+
+        return preg_match('/^\d+$/', $botId) === 1 ? (int) $botId : null;
+    }
+
+    /**
+     * Parse an incoming Telegram update (from $update or php://input) and extract user/chat IDs.
+     *
+     * @param array<string, mixed>|null $update
+     *
+     * @return array<string, mixed>|null
+     */
+    public function parseUpdate(?array $update = null): ?array
+    {
+        $this->updateUserId = null;
+        $this->updateChatId = null;
+
+        if ($update === null) {
             $raw = file_get_contents('php://input');
-            $update = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+            if (!is_string($raw) || trim($raw) === '') {
+                return null;
+            }
+
+            try {
+                $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                return null;
+            }
+
+            if (!is_array($decoded) || $decoded === [] || array_is_list($decoded)) {
+                return null;
+            }
+
+            /** @var array<string, mixed> $decoded */
+            $update = $decoded;
+        } elseif ($update === []) {
+            return null;
         }
 
-        if (!is_array($update) || empty($update)) {
-            return false;
-        }
+        $updatePaths = [
+            'message' => [['chat', 'id'], ['from', 'id']],
+            'edited_message' => [['chat', 'id'], ['from', 'id']],
+            'channel_post' => [['chat', 'id'], null],
+            'edited_channel_post' => [['chat', 'id'], null],
+            'business_connection' => [['user_chat_id'], ['user', 'id']],
+            'business_message' => [['chat', 'id'], ['from', 'id']],
+            'edited_business_message' => [['chat', 'id'], ['from', 'id']],
+            'deleted_business_messages' => [['chat', 'id'], null],
+            'guest_message' => [['chat', 'id'], ['from', 'id']],
+            'message_reaction' => [['chat', 'id'], ['user', 'id']],
+            'message_reaction_count' => [['chat', 'id'], null],
+            'inline_query' => [null, ['from', 'id']],
+            'chosen_inline_result' => [null, ['from', 'id']],
+            'callback_query' => [['message', 'chat', 'id'], ['from', 'id']],
+            'widget_query' => [['chat', 'id'], ['from', 'id']],
+            'shared_widget_query' => [null, ['from', 'id']],
+            'shipping_query' => [null, ['from', 'id']],
+            'pre_checkout_query' => [null, ['from', 'id']],
+            'purchased_paid_media' => [null, ['from', 'id']],
+            'poll_answer' => [['voter_chat', 'id'], ['user', 'id']],
+            'my_chat_member' => [['chat', 'id'], ['from', 'id']],
+            'chat_member' => [['chat', 'id'], ['from', 'id']],
+            'chat_join_request' => [['chat', 'id'], ['from', 'id']],
+            'chat_boost' => [['chat', 'id'], ['boost', 'source', 'user', 'id']],
+            'removed_chat_boost' => [['chat', 'id'], ['source', 'user', 'id']],
+            'managed_bot' => [null, ['user', 'id']],
+            'subscription' => [null, ['user', 'id']],
+            'stopped_message_generation' => [['chat', 'id'], null],
+        ];
 
-        $this->update_from = null;
-        $this->update_from_chat = null;
+        foreach ($updatePaths as $type => [$chatPath, $userPath]) {
+            if (!isset($update[$type]) || !is_array($update[$type]) || $update[$type] === []) {
+                continue;
+            }
 
-        if (!empty($update['message'])) {
-            $this->update_from_chat = isset($update['message']['chat']['id']) ? (int) $update['message']['chat']['id'] : null;
-            $this->update_from = isset($update['message']['from']['id']) ? (int) $update['message']['from']['id'] : null;
-        } elseif (!empty($update['edited_message'])) {
-            $this->update_from_chat = isset($update['edited_message']['chat']['id']) ? (int) $update['edited_message']['chat']['id'] : null;
-            $this->update_from = isset($update['edited_message']['from']['id']) ? (int) $update['edited_message']['from']['id'] : null;
-        } elseif (!empty($update['channel_post'])) {
-            $this->update_from_chat = isset($update['channel_post']['chat']['id']) ? (int) $update['channel_post']['chat']['id'] : null;
-        } elseif (!empty($update['edited_channel_post'])) {
-            $this->update_from_chat = isset($update['edited_channel_post']['chat']['id']) ? (int) $update['edited_channel_post']['chat']['id'] : null;
-        } elseif (!empty($update['business_connection'])) {
-            $this->update_from_chat = isset($update['business_connection']['user_chat_id']) ? (int) $update['business_connection']['user_chat_id'] : null;
-            $this->update_from = isset($update['business_connection']['user']['id']) ? (int) $update['business_connection']['user']['id'] : null;
-        } elseif (!empty($update['business_message'])) {
-            $this->update_from_chat = isset($update['business_message']['chat']['id']) ? (int) $update['business_message']['chat']['id'] : null;
-            $this->update_from = isset($update['business_message']['from']['id']) ? (int) $update['business_message']['from']['id'] : null;
-        } elseif (!empty($update['edited_business_message'])) {
-            $this->update_from_chat = isset($update['edited_business_message']['chat']['id']) ? (int) $update['edited_business_message']['chat']['id'] : null;
-            $this->update_from = isset($update['edited_business_message']['from']['id']) ? (int) $update['edited_business_message']['from']['id'] : null;
-        } elseif (!empty($update['deleted_business_messages'])) {
-            $this->update_from_chat = isset($update['deleted_business_messages']['chat']['id']) ? (int) $update['deleted_business_messages']['chat']['id'] : null;
-        } elseif (!empty($update['guest_message'])) {
-            $this->update_from_chat = isset($update['guest_message']['chat']['id']) ? (int) $update['guest_message']['chat']['id'] : null;
-            $this->update_from = isset($update['guest_message']['from']['id']) ? (int) $update['guest_message']['from']['id'] : null;
-        } elseif (!empty($update['message_reaction'])) {
-            $this->update_from_chat = isset($update['message_reaction']['chat']['id']) ? (int) $update['message_reaction']['chat']['id'] : null;
-            $this->update_from = isset($update['message_reaction']['user']['id']) ? (int) $update['message_reaction']['user']['id'] : null;
-        } elseif (!empty($update['message_reaction_count'])) {
-            $this->update_from_chat = isset($update['message_reaction_count']['chat']['id']) ? (int) $update['message_reaction_count']['chat']['id'] : null;
-        } elseif (!empty($update['inline_query'])) {
-            $this->update_from = isset($update['inline_query']['from']['id']) ? (int) $update['inline_query']['from']['id'] : null;
-        } elseif (!empty($update['chosen_inline_result'])) {
-            $this->update_from = isset($update['chosen_inline_result']['from']['id']) ? (int) $update['chosen_inline_result']['from']['id'] : null;
-        } elseif (!empty($update['callback_query'])) {
-            if (isset($update['callback_query']['message']['chat']['id'])) {
-                $this->update_from_chat = (int) $update['callback_query']['message']['chat']['id'];
+            if ($chatPath !== null) {
+                $this->updateChatId = self::extractInt($update[$type], $chatPath);
             }
-            $this->update_from = isset($update['callback_query']['from']['id']) ? (int) $update['callback_query']['from']['id'] : null;
-        } elseif (!empty($update['widget_query'])) {
-            if (isset($update['widget_query']['chat']['id'])) {
-                $this->update_from_chat = (int) $update['widget_query']['chat']['id'];
+            if ($userPath !== null) {
+                $this->updateUserId = self::extractInt($update[$type], $userPath);
             }
-            $this->update_from = isset($update['widget_query']['from']['id']) ? (int) $update['widget_query']['from']['id'] : null;
-        } elseif (!empty($update['shared_widget_query'])) {
-            $this->update_from = isset($update['shared_widget_query']['from']['id']) ? (int) $update['shared_widget_query']['from']['id'] : null;
-        } elseif (!empty($update['shipping_query'])) {
-            $this->update_from = isset($update['shipping_query']['from']['id']) ? (int) $update['shipping_query']['from']['id'] : null;
-        } elseif (!empty($update['pre_checkout_query'])) {
-            $this->update_from = isset($update['pre_checkout_query']['from']['id']) ? (int) $update['pre_checkout_query']['from']['id'] : null;
-        } elseif (!empty($update['purchased_paid_media'])) {
-            $this->update_from = isset($update['purchased_paid_media']['from']['id']) ? (int) $update['purchased_paid_media']['from']['id'] : null;
-        } elseif (!empty($update['poll_answer'])) {
-            $this->update_from_chat = isset($update['poll_answer']['voter_chat']['id']) ? (int) $update['poll_answer']['voter_chat']['id'] : null;
-            $this->update_from = isset($update['poll_answer']['user']['id']) ? (int) $update['poll_answer']['user']['id'] : null;
-        } elseif (!empty($update['my_chat_member'])) {
-            $this->update_from_chat = isset($update['my_chat_member']['chat']['id']) ? (int) $update['my_chat_member']['chat']['id'] : null;
-            $this->update_from = isset($update['my_chat_member']['from']['id']) ? (int) $update['my_chat_member']['from']['id'] : null;
-        } elseif (!empty($update['chat_member'])) {
-            $this->update_from_chat = isset($update['chat_member']['chat']['id']) ? (int) $update['chat_member']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_member']['from']['id']) ? (int) $update['chat_member']['from']['id'] : null;
-        } elseif (!empty($update['chat_join_request'])) {
-            $this->update_from_chat = isset($update['chat_join_request']['chat']['id']) ? (int) $update['chat_join_request']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_join_request']['from']['id']) ? (int) $update['chat_join_request']['from']['id'] : null;
-        } elseif (!empty($update['chat_boost'])) {
-            $this->update_from_chat = isset($update['chat_boost']['chat']['id']) ? (int) $update['chat_boost']['chat']['id'] : null;
-            $this->update_from = isset($update['chat_boost']['boost']['source']['user']['id']) ? (int) $update['chat_boost']['boost']['source']['user']['id'] : null;
-        } elseif (!empty($update['removed_chat_boost'])) {
-            $this->update_from_chat = isset($update['removed_chat_boost']['chat']['id']) ? (int) $update['removed_chat_boost']['chat']['id'] : null;
-            $this->update_from = isset($update['removed_chat_boost']['source']['user']['id']) ? (int) $update['removed_chat_boost']['source']['user']['id'] : null;
-        } elseif (!empty($update['managed_bot'])) {
-            $this->update_from = isset($update['managed_bot']['user']['id']) ? (int) $update['managed_bot']['user']['id'] : null;
-        } elseif (!empty($update['subscription'])) {
-            $this->update_from = isset($update['subscription']['user']['id']) ? (int) $update['subscription']['user']['id'] : null;
-        } elseif (!empty($update['stopped_message_generation'])) {
-            $this->update_from_chat = isset($update['stopped_message_generation']['chat']['id']) ? (int) $update['stopped_message_generation']['chat']['id'] : null;
+
+            break;
         }
 
         return $update;
@@ -419,3737 +378,2631 @@ class Telegram
     /**
      * More information: https://core.telegram.org/bots/api#getupdates
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUpdates(array $parameters = [], array $options = [])
+    public function getUpdates(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUpdates', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setwebhook
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setWebhook(array $parameters = [], array $options = [])
+    public function setWebhook(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setWebhook', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletewebhook
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteWebhook(array $parameters = [], array $options = [])
+    public function deleteWebhook(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteWebhook', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getwebhookinfo
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getWebhookInfo(array $parameters = [], array $options = [])
+    public function getWebhookInfo(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getWebhookInfo', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getme
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMe(array $parameters = [], array $options = [])
+    public function getMe(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMe', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#logout
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function logOut(array $parameters = [], array $options = [])
+    public function logOut(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('logOut', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#close
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function close(array $parameters = [], array $options = [])
+    public function close(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('close', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendMessage(array $parameters = [], array $options = [])
+    public function sendMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#forwardmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function forwardMessage(array $parameters = [], array $options = [])
+    public function forwardMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('forwardMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#forwardmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function forwardMessages(array $parameters = [], array $options = [])
+    public function forwardMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('forwardMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#copymessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function copyMessage(array $parameters = [], array $options = [])
+    public function copyMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('copyMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#copymessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function copyMessages(array $parameters = [], array $options = [])
+    public function copyMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('copyMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendphoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendPhoto(array $parameters = [], array $options = [])
+    public function sendPhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendPhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendlivephoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendLivePhoto(array $parameters = [], array $options = [])
+    public function sendLivePhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendLivePhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendaudio
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendAudio(array $parameters = [], array $options = [])
+    public function sendAudio(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendAudio', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#senddocument
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendDocument(array $parameters = [], array $options = [])
+    public function sendDocument(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendDocument', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendvideo
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendVideo(array $parameters = [], array $options = [])
+    public function sendVideo(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendVideo', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendanimation
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendAnimation(array $parameters = [], array $options = [])
+    public function sendAnimation(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendAnimation', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendvoice
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendVoice(array $parameters = [], array $options = [])
+    public function sendVoice(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendVoice', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendvideonote
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendVideoNote(array $parameters = [], array $options = [])
+    public function sendVideoNote(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendVideoNote', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendwidget
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendWidget(array $parameters = [], array $options = [])
+    public function sendWidget(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendWidget', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendsharedwidget
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendSharedWidget(array $parameters = [], array $options = [])
+    public function sendSharedWidget(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendSharedWidget', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendpaidmedia
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendPaidMedia(array $parameters = [], array $options = [])
+    public function sendPaidMedia(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendPaidMedia', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendmediagroup
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendMediaGroup(array $parameters = [], array $options = [])
+    public function sendMediaGroup(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendMediaGroup', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendlocation
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendLocation(array $parameters = [], array $options = [])
+    public function sendLocation(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendLocation', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendvenue
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendVenue(array $parameters = [], array $options = [])
+    public function sendVenue(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendVenue', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendcontact
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendContact(array $parameters = [], array $options = [])
+    public function sendContact(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendContact', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendpoll
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendPoll(array $parameters = [], array $options = [])
+    public function sendPoll(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendPoll', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendchecklist
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendChecklist(array $parameters = [], array $options = [])
+    public function sendChecklist(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendChecklist', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#senddice
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendDice(array $parameters = [], array $options = [])
+    public function sendDice(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendDice', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendmessagedraft
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendMessageDraft(array $parameters = [], array $options = [])
+    public function sendMessageDraft(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendMessageDraft', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendchataction
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendChatAction(array $parameters = [], array $options = [])
+    public function sendChatAction(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendChatAction', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmessagereaction
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMessageReaction(array $parameters = [], array $options = [])
+    public function setMessageReaction(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMessageReaction', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getuserprofilephotos
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUserProfilePhotos(array $parameters = [], array $options = [])
+    public function getUserProfilePhotos(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUserProfilePhotos', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getuserprofileaudios
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUserProfileAudios(array $parameters = [], array $options = [])
+    public function getUserProfileAudios(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUserProfileAudios', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setuseremojistatus
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setUserEmojiStatus(array $parameters = [], array $options = [])
+    public function setUserEmojiStatus(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setUserEmojiStatus', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getfile
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getFile(array $parameters = [], array $options = [])
+    public function getFile(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getFile', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#banchatmember
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function banChatMember(array $parameters = [], array $options = [])
+    public function banChatMember(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('banChatMember', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unbanchatmember
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unbanChatMember(array $parameters = [], array $options = [])
+    public function unbanChatMember(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unbanChatMember', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#restrictchatmember
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function restrictChatMember(array $parameters = [], array $options = [])
+    public function restrictChatMember(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('restrictChatMember', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#promotechatmember
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function promoteChatMember(array $parameters = [], array $options = [])
+    public function promoteChatMember(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('promoteChatMember', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatadministratorcustomtitle
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatAdministratorCustomTitle(array $parameters = [], array $options = [])
+    public function setChatAdministratorCustomTitle(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatAdministratorCustomTitle', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatmembertag
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatMemberTag(array $parameters = [], array $options = [])
+    public function setChatMemberTag(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatMemberTag', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#banchatsenderchat
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function banChatSenderChat(array $parameters = [], array $options = [])
+    public function banChatSenderChat(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('banChatSenderChat', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unbanchatsenderchat
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unbanChatSenderChat(array $parameters = [], array $options = [])
+    public function unbanChatSenderChat(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unbanChatSenderChat', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatpermissions
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatPermissions(array $parameters = [], array $options = [])
+    public function setChatPermissions(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatPermissions', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#exportchatinvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function exportChatInviteLink(array $parameters = [], array $options = [])
+    public function exportChatInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('exportChatInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#createchatinvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function createChatInviteLink(array $parameters = [], array $options = [])
+    public function createChatInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('createChatInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editchatinvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editChatInviteLink(array $parameters = [], array $options = [])
+    public function editChatInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editChatInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#createchatsubscriptioninvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function createChatSubscriptionInviteLink(array $parameters = [], array $options = [])
+    public function createChatSubscriptionInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('createChatSubscriptionInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editchatsubscriptioninvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editChatSubscriptionInviteLink(array $parameters = [], array $options = [])
+    public function editChatSubscriptionInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editChatSubscriptionInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#revokechatinvitelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function revokeChatInviteLink(array $parameters = [], array $options = [])
+    public function revokeChatInviteLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('revokeChatInviteLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#approvechatjoinrequest
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function approveChatJoinRequest(array $parameters = [], array $options = [])
+    public function approveChatJoinRequest(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('approveChatJoinRequest', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#declinechatjoinrequest
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function declineChatJoinRequest(array $parameters = [], array $options = [])
+    public function declineChatJoinRequest(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('declineChatJoinRequest', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerchatjoinrequestquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerChatJoinRequestQuery(array $parameters = [], array $options = [])
+    public function answerChatJoinRequestQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerChatJoinRequestQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendchatjoinrequestwebapp
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendChatJoinRequestWebApp(array $parameters = [], array $options = [])
+    public function sendChatJoinRequestWebApp(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendChatJoinRequestWebApp', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatphoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatPhoto(array $parameters = [], array $options = [])
+    public function setChatPhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatPhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletechatphoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteChatPhoto(array $parameters = [], array $options = [])
+    public function deleteChatPhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteChatPhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchattitle
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatTitle(array $parameters = [], array $options = [])
+    public function setChatTitle(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatTitle', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatdescription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatDescription(array $parameters = [], array $options = [])
+    public function setChatDescription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatDescription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#pinchatmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function pinChatMessage(array $parameters = [], array $options = [])
+    public function pinChatMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('pinChatMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unpinchatmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unpinChatMessage(array $parameters = [], array $options = [])
+    public function unpinChatMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unpinChatMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unpinallchatmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unpinAllChatMessages(array $parameters = [], array $options = [])
+    public function unpinAllChatMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unpinAllChatMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#leavechat
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function leaveChat(array $parameters = [], array $options = [])
+    public function leaveChat(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('leaveChat', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchat
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChat(array $parameters = [], array $options = [])
+    public function getChat(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChat', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatadministrators
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatAdministrators(array $parameters = [], array $options = [])
+    public function getChatAdministrators(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatAdministrators', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatmembercount
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatMemberCount(array $parameters = [], array $options = [])
+    public function getChatMemberCount(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatMemberCount', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatmember
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatMember(array $parameters = [], array $options = [])
+    public function getChatMember(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatMember', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatsharethemebackdrops
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatShareThemeBackdrops(array $parameters = [], array $options = [])
+    public function getChatShareThemeBackdrops(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatShareThemeBackdrops', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getuserpersonalchatmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUserPersonalChatMessages(array $parameters = [], array $options = [])
+    public function getUserPersonalChatMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUserPersonalChatMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatstickerset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatStickerSet(array $parameters = [], array $options = [])
+    public function setChatStickerSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatStickerSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletechatstickerset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteChatStickerSet(array $parameters = [], array $options = [])
+    public function deleteChatStickerSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteChatStickerSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getforumtopiciconstickers
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getForumTopicIconStickers(array $parameters = [], array $options = [])
+    public function getForumTopicIconStickers(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getForumTopicIconStickers', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#createforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function createForumTopic(array $parameters = [], array $options = [])
+    public function createForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('createForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editForumTopic(array $parameters = [], array $options = [])
+    public function editForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#closeforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function closeForumTopic(array $parameters = [], array $options = [])
+    public function closeForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('closeForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#reopenforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function reopenForumTopic(array $parameters = [], array $options = [])
+    public function reopenForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('reopenForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deleteforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteForumTopic(array $parameters = [], array $options = [])
+    public function deleteForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unpinallforumtopicmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unpinAllForumTopicMessages(array $parameters = [], array $options = [])
+    public function unpinAllForumTopicMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unpinAllForumTopicMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editgeneralforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editGeneralForumTopic(array $parameters = [], array $options = [])
+    public function editGeneralForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editGeneralForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#closegeneralforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function closeGeneralForumTopic(array $parameters = [], array $options = [])
+    public function closeGeneralForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('closeGeneralForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#reopengeneralforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function reopenGeneralForumTopic(array $parameters = [], array $options = [])
+    public function reopenGeneralForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('reopenGeneralForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#hidegeneralforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function hideGeneralForumTopic(array $parameters = [], array $options = [])
+    public function hideGeneralForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('hideGeneralForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unhidegeneralforumtopic
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unhideGeneralForumTopic(array $parameters = [], array $options = [])
+    public function unhideGeneralForumTopic(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unhideGeneralForumTopic', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#unpinallgeneralforumtopicmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function unpinAllGeneralForumTopicMessages(array $parameters = [], array $options = [])
+    public function unpinAllGeneralForumTopicMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('unpinAllGeneralForumTopicMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answercallbackquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerCallbackQuery(array $parameters = [], array $options = [])
+    public function answerCallbackQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerCallbackQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerwidgetquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerWidgetQuery(array $parameters = [], array $options = [])
+    public function answerWidgetQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerWidgetQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerguestquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerGuestQuery(array $parameters = [], array $options = [])
+    public function answerGuestQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerGuestQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getuserchatboosts
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUserChatBoosts(array $parameters = [], array $options = [])
+    public function getUserChatBoosts(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUserChatBoosts', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getbusinessconnection
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getBusinessConnection(array $parameters = [], array $options = [])
+    public function getBusinessConnection(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getBusinessConnection', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmanagedbottoken
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getManagedBotToken(array $parameters = [], array $options = [])
+    public function getManagedBotToken(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getManagedBotToken', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#replacemanagedbottoken
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function replaceManagedBotToken(array $parameters = [], array $options = [])
+    public function replaceManagedBotToken(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('replaceManagedBotToken', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmanagedbotaccesssettings
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getManagedBotAccessSettings(array $parameters = [], array $options = [])
+    public function getManagedBotAccessSettings(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getManagedBotAccessSettings', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmanagedbotaccesssettings
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setManagedBotAccessSettings(array $parameters = [], array $options = [])
+    public function setManagedBotAccessSettings(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setManagedBotAccessSettings', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmysettings
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMySettings(array $parameters = [], array $options = [])
+    public function setMySettings(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMySettings', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmycommands
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyCommands(array $parameters = [], array $options = [])
+    public function setMyCommands(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyCommands', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletemycommands
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteMyCommands(array $parameters = [], array $options = [])
+    public function deleteMyCommands(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteMyCommands', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmycommands
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyCommands(array $parameters = [], array $options = [])
+    public function getMyCommands(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyCommands', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmyname
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyName(array $parameters = [], array $options = [])
+    public function setMyName(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyName', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmyname
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyName(array $parameters = [], array $options = [])
+    public function getMyName(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyName', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmydescription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyDescription(array $parameters = [], array $options = [])
+    public function setMyDescription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyDescription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmydescription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyDescription(array $parameters = [], array $options = [])
+    public function getMyDescription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyDescription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmyshortdescription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyShortDescription(array $parameters = [], array $options = [])
+    public function setMyShortDescription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyShortDescription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmyshortdescription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyShortDescription(array $parameters = [], array $options = [])
+    public function getMyShortDescription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyShortDescription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmyprofilephoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyProfilePhoto(array $parameters = [], array $options = [])
+    public function setMyProfilePhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyProfilePhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#removemyprofilephoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function removeMyProfilePhoto(array $parameters = [], array $options = [])
+    public function removeMyProfilePhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('removeMyProfilePhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setchatmenubutton
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setChatMenuButton(array $parameters = [], array $options = [])
+    public function setChatMenuButton(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setChatMenuButton', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatmenubutton
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatMenuButton(array $parameters = [], array $options = [])
+    public function getChatMenuButton(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatMenuButton', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setmydefaultadministratorrights
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setMyDefaultAdministratorRights(array $parameters = [], array $options = [])
+    public function setMyDefaultAdministratorRights(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setMyDefaultAdministratorRights', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmydefaultadministratorrights
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyDefaultAdministratorRights(array $parameters = [], array $options = [])
+    public function getMyDefaultAdministratorRights(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyDefaultAdministratorRights', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getavailablegifts
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getAvailableGifts(array $parameters = [], array $options = [])
+    public function getAvailableGifts(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getAvailableGifts', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendgift
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendGift(array $parameters = [], array $options = [])
+    public function sendGift(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendGift', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#giftpremiumsubscription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function giftPremiumSubscription(array $parameters = [], array $options = [])
+    public function giftPremiumSubscription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('giftPremiumSubscription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#verifyuser
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function verifyUser(array $parameters = [], array $options = [])
+    public function verifyUser(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('verifyUser', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#verifychat
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function verifyChat(array $parameters = [], array $options = [])
+    public function verifyChat(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('verifyChat', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#removeuserverification
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function removeUserVerification(array $parameters = [], array $options = [])
+    public function removeUserVerification(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('removeUserVerification', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#removechatverification
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function removeChatVerification(array $parameters = [], array $options = [])
+    public function removeChatVerification(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('removeChatVerification', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#readbusinessmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function readBusinessMessage(array $parameters = [], array $options = [])
+    public function readBusinessMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('readBusinessMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletebusinessmessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteBusinessMessages(array $parameters = [], array $options = [])
+    public function deleteBusinessMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteBusinessMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setbusinessaccountname
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setBusinessAccountName(array $parameters = [], array $options = [])
+    public function setBusinessAccountName(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setBusinessAccountName', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setbusinessaccountusername
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setBusinessAccountUsername(array $parameters = [], array $options = [])
+    public function setBusinessAccountUsername(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setBusinessAccountUsername', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setbusinessaccountbio
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setBusinessAccountBio(array $parameters = [], array $options = [])
+    public function setBusinessAccountBio(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setBusinessAccountBio', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setbusinessaccountprofilephoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setBusinessAccountProfilePhoto(array $parameters = [], array $options = [])
+    public function setBusinessAccountProfilePhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setBusinessAccountProfilePhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#removebusinessaccountprofilephoto
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function removeBusinessAccountProfilePhoto(array $parameters = [], array $options = [])
+    public function removeBusinessAccountProfilePhoto(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('removeBusinessAccountProfilePhoto', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setbusinessaccountgiftsettings
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setBusinessAccountGiftSettings(array $parameters = [], array $options = [])
+    public function setBusinessAccountGiftSettings(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setBusinessAccountGiftSettings', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getbusinessaccountstarbalance
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getBusinessAccountStarBalance(array $parameters = [], array $options = [])
+    public function getBusinessAccountStarBalance(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getBusinessAccountStarBalance', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#transferbusinessaccountstars
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function transferBusinessAccountStars(array $parameters = [], array $options = [])
+    public function transferBusinessAccountStars(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('transferBusinessAccountStars', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getbusinessaccountgifts
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getBusinessAccountGifts(array $parameters = [], array $options = [])
+    public function getBusinessAccountGifts(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getBusinessAccountGifts', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getusergifts
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUserGifts(array $parameters = [], array $options = [])
+    public function getUserGifts(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUserGifts', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getchatgifts
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getChatGifts(array $parameters = [], array $options = [])
+    public function getChatGifts(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getChatGifts', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getuniquegift
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getUniqueGift(array $parameters = [], array $options = [])
+    public function getUniqueGift(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getUniqueGift', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#convertgifttostars
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function convertGiftToStars(array $parameters = [], array $options = [])
+    public function convertGiftToStars(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('convertGiftToStars', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#upgradegift
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function upgradeGift(array $parameters = [], array $options = [])
+    public function upgradeGift(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('upgradeGift', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#transfergift
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function transferGift(array $parameters = [], array $options = [])
+    public function transferGift(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('transferGift', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletebusinessaccountgift
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteBusinessAccountGift(array $parameters = [], array $options = [])
+    public function deleteBusinessAccountGift(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteBusinessAccountGift', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#poststory
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function postStory(array $parameters = [], array $options = [])
+    public function postStory(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('postStory', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#repoststory
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function repostStory(array $parameters = [], array $options = [])
+    public function repostStory(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('repostStory', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editstory
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editStory(array $parameters = [], array $options = [])
+    public function editStory(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editStory', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletestory
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteStory(array $parameters = [], array $options = [])
+    public function deleteStory(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteStory', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerwebappquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerWebAppQuery(array $parameters = [], array $options = [])
+    public function answerWebAppQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerWebAppQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#savepreparedinlinemessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function savePreparedInlineMessage(array $parameters = [], array $options = [])
+    public function savePreparedInlineMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('savePreparedInlineMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#savepreparedkeyboardbutton
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function savePreparedKeyboardButton(array $parameters = [], array $options = [])
+    public function savePreparedKeyboardButton(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('savePreparedKeyboardButton', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagetext
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageText(array $parameters = [], array $options = [])
+    public function editMessageText(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageText', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagecaption
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageCaption(array $parameters = [], array $options = [])
+    public function editMessageCaption(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageCaption', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagemedia
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageMedia(array $parameters = [], array $options = [])
+    public function editMessageMedia(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageMedia', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagelivelocation
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageLiveLocation(array $parameters = [], array $options = [])
+    public function editMessageLiveLocation(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageLiveLocation', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#stopmessagelivelocation
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function stopMessageLiveLocation(array $parameters = [], array $options = [])
+    public function stopMessageLiveLocation(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('stopMessageLiveLocation', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagechecklist
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageChecklist(array $parameters = [], array $options = [])
+    public function editMessageChecklist(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageChecklist', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagewidgetdata
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageWidgetData(array $parameters = [], array $options = [])
+    public function editMessageWidgetData(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageWidgetData', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editsharedwidgetdata
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editSharedWidgetData(array $parameters = [], array $options = [])
+    public function editSharedWidgetData(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editSharedWidgetData', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editmessagereplymarkup
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editMessageReplyMarkup(array $parameters = [], array $options = [])
+    public function editMessageReplyMarkup(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editMessageReplyMarkup', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#stoppoll
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function stopPoll(array $parameters = [], array $options = [])
+    public function stopPoll(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('stopPoll', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editephemeralmessagetext
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editEphemeralMessageText(array $parameters = [], array $options = [])
+    public function editEphemeralMessageText(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editEphemeralMessageText', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editephemeralmessagemedia
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editEphemeralMessageMedia(array $parameters = [], array $options = [])
+    public function editEphemeralMessageMedia(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editEphemeralMessageMedia', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editephemeralmessagecaption
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editEphemeralMessageCaption(array $parameters = [], array $options = [])
+    public function editEphemeralMessageCaption(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editEphemeralMessageCaption', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#editephemeralmessagereplymarkup
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editEphemeralMessageReplyMarkup(array $parameters = [], array $options = [])
+    public function editEphemeralMessageReplyMarkup(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editEphemeralMessageReplyMarkup', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#approvesuggestedpost
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function approveSuggestedPost(array $parameters = [], array $options = [])
+    public function approveSuggestedPost(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('approveSuggestedPost', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#declinesuggestedpost
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function declineSuggestedPost(array $parameters = [], array $options = [])
+    public function declineSuggestedPost(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('declineSuggestedPost', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletemessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteMessage(array $parameters = [], array $options = [])
+    public function deleteMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletemessages
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteMessages(array $parameters = [], array $options = [])
+    public function deleteMessages(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteMessages', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deleteephemeralmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteEphemeralMessage(array $parameters = [], array $options = [])
+    public function deleteEphemeralMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteEphemeralMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletemessagereaction
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteMessageReaction(array $parameters = [], array $options = [])
+    public function deleteMessageReaction(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteMessageReaction', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deleteallmessagereactions
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteAllMessageReactions(array $parameters = [], array $options = [])
+    public function deleteAllMessageReactions(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteAllMessageReactions', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendsticker
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendSticker(array $parameters = [], array $options = [])
+    public function sendSticker(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendSticker', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getstickerset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getStickerSet(array $parameters = [], array $options = [])
+    public function getStickerSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getStickerSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getcustomemojistickers
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getCustomEmojiStickers(array $parameters = [], array $options = [])
+    public function getCustomEmojiStickers(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getCustomEmojiStickers', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#uploadstickerfile
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function uploadStickerFile(array $parameters = [], array $options = [])
+    public function uploadStickerFile(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('uploadStickerFile', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#createnewstickerset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function createNewStickerSet(array $parameters = [], array $options = [])
+    public function createNewStickerSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('createNewStickerSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#addstickertoset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function addStickerToSet(array $parameters = [], array $options = [])
+    public function addStickerToSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('addStickerToSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickerpositioninset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerPositionInSet(array $parameters = [], array $options = [])
+    public function setStickerPositionInSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerPositionInSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletestickerfromset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteStickerFromSet(array $parameters = [], array $options = [])
+    public function deleteStickerFromSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteStickerFromSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#replacestickerinset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function replaceStickerInSet(array $parameters = [], array $options = [])
+    public function replaceStickerInSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('replaceStickerInSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickeremojilist
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerEmojiList(array $parameters = [], array $options = [])
+    public function setStickerEmojiList(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerEmojiList', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickerkeywords
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerKeywords(array $parameters = [], array $options = [])
+    public function setStickerKeywords(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerKeywords', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickermaskposition
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerMaskPosition(array $parameters = [], array $options = [])
+    public function setStickerMaskPosition(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerMaskPosition', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickersettitle
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerSetTitle(array $parameters = [], array $options = [])
+    public function setStickerSetTitle(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerSetTitle', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setstickersetthumbnail
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setStickerSetThumbnail(array $parameters = [], array $options = [])
+    public function setStickerSetThumbnail(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setStickerSetThumbnail', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setcustomemojistickersetthumbnail
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setCustomEmojiStickerSetThumbnail(array $parameters = [], array $options = [])
+    public function setCustomEmojiStickerSetThumbnail(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setCustomEmojiStickerSetThumbnail', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#deletestickerset
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function deleteStickerSet(array $parameters = [], array $options = [])
+    public function deleteStickerSet(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('deleteStickerSet', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendrichmessage
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendRichMessage(array $parameters = [], array $options = [])
+    public function sendRichMessage(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendRichMessage', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendrichmessagedraft
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendRichMessageDraft(array $parameters = [], array $options = [])
+    public function sendRichMessageDraft(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendRichMessageDraft', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerinlinequery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerInlineQuery(array $parameters = [], array $options = [])
+    public function answerInlineQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerInlineQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendinvoice
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendInvoice(array $parameters = [], array $options = [])
+    public function sendInvoice(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendInvoice', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#createinvoicelink
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function createInvoiceLink(array $parameters = [], array $options = [])
+    public function createInvoiceLink(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('createInvoiceLink', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answershippingquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerShippingQuery(array $parameters = [], array $options = [])
+    public function answerShippingQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerShippingQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#answerprecheckoutquery
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function answerPreCheckoutQuery(array $parameters = [], array $options = [])
+    public function answerPreCheckoutQuery(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('answerPreCheckoutQuery', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getmystarbalance
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getMyStarBalance(array $parameters = [], array $options = [])
+    public function getMyStarBalance(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getMyStarBalance', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getstartransactions
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getStarTransactions(array $parameters = [], array $options = [])
+    public function getStarTransactions(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getStarTransactions', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#refundstarpayment
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function refundStarPayment(array $parameters = [], array $options = [])
+    public function refundStarPayment(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('refundStarPayment', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#edituserstarsubscription
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function editUserStarSubscription(array $parameters = [], array $options = [])
+    public function editUserStarSubscription(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('editUserStarSubscription', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setpassportdataerrors
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setPassportDataErrors(array $parameters = [], array $options = [])
+    public function setPassportDataErrors(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setPassportDataErrors', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#sendgame
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendGame(array $parameters = [], array $options = [])
+    public function sendGame(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('sendGame', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#setgamescore
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function setGameScore(array $parameters = [], array $options = [])
+    public function setGameScore(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('setGameScore', $parameters, $options);
     }
-
     /**
      * More information: https://core.telegram.org/bots/api#getgamehighscores
      *
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * @param array<string, mixed> $parameters
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
-     *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function getGameHighScores(array $parameters = [], array $options = [])
+    public function getGameHighScores(array $parameters = [], ?RequestOptions $options = null): mixed
     {
         return $this->sendMethod('getGameHighScores', $parameters, $options);
     }
 
     /**
-     * @param string $method_name The API method to call.
-     * @param array $parameters An associative array of parameters to pass to the API method.
-     * @param array $options An array of options for this specific API request.
-     *  $options can contain the same keys as $default_options.
+     * Send a single Telegram Bot API request.
      *
-     * @return mixed|bool|null The result of the API request, as specified by the 'return' option.
+     * @param array<string, mixed> $parameters
      *
-     * @throws ErrorException
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
      */
-    public function sendMethod(string $method_name, array $parameters = [], array $options = [])
+    public function sendMethod(string $method, array $parameters = [], ?RequestOptions $options = null): mixed
     {
-        if (empty($this->token)) {
-            throw new ErrorException("Token is empty.");
+        $this->lastError = null;
+        $this->lastResponse = null;
+
+        $effectiveOptions = $options ?? $this->defaultOptions;
+        $mainUrl = $this->buildMethodUrl($method);
+
+        try {
+            $normalized = $this->normalizeParameters($method, $parameters);
+        } catch (TelegramTransportException $e) {
+            $this->recordError($e);
+
+            throw $e;
         }
 
-        $this->validate_options($options);
+        if ($effectiveOptions->runInBackground) {
+            try {
+                $this->runUrlInBackground($method, $mainUrl, $normalized, $this->timeout);
+            } catch (TelegramTransportException $e) {
+                $this->recordError($e);
 
-        foreach ($this->default_options as $key => $option) {
-            if (!isset($options[$key])) {
-                $options[$key] = $option;
+                throw $e;
             }
+
+            return null;
         }
 
-        $main_url = $this->build_method_url($method_name);
+        $request = $this->multiCurl->addPost($mainUrl, $normalized);
+        assert($request instanceof Curl);
 
-        $is_multi = $this->is_multi_request($parameters, (bool) $options['multi']);
+        $this->multiCurl->start();
 
-        if ($is_multi && empty($parameters)) {
+        $rawResponse = $request->rawResponse;
+        if (is_string($rawResponse) && $rawResponse !== '') {
+            $this->lastResponse = $rawResponse;
+        }
+
+        try {
+            return $this->resolveCurlResponse($method, $request, $effectiveOptions->returnType);
+        } catch (TelegramApiException|TelegramTransportException $e) {
+            $this->recordError($e);
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Send multiple Telegram Bot API requests for the same method concurrently.
+     *
+     * @param array<int|string, array<string, mixed>> $requests
+     *
+     * @return array<int|string, mixed>
+     *
+     * @throws TelegramBatchException
+     * @throws TelegramTransportException
+     */
+    public function sendBatch(string $method, array $requests, ?RequestOptions $options = null): array
+    {
+        $this->lastError = null;
+        $this->lastResponse = null;
+
+        if ($requests === []) {
             return [];
         }
 
-        if (!$options['run_in_background']) {
-            if (!$this->dispatching_error) {
-                $this->last_response = null;
-                $this->last_error = null;
-            }
+        $effectiveOptions = $options ?? $this->defaultOptions;
+        $mainUrl = $this->buildMethodUrl($method);
 
-            $requests = [];
+        $results = [];
+        /** @var array<int|string, TelegramException> $errors */
+        $errors = [];
 
-            if (!$is_multi) {
-                $requests[] = $this->MultiCurl->addPost($main_url, $this->normalize_parameters($parameters));
-            } else {
-                foreach ($parameters as $key => $p) {
-                    $requests[$key] = $this->MultiCurl->addPost($main_url, $this->normalize_parameters($p));
+        if ($effectiveOptions->runInBackground) {
+            foreach ($requests as $key => $parameters) {
+                try {
+                    $this->runUrlInBackground($method, $mainUrl, $this->normalizeParameters($method, $parameters), $this->timeout);
+                    $results[$key] = null;
+                } catch (TelegramTransportException $e) {
+                    $errors[$key] = $e;
+                    $this->recordError($e);
                 }
             }
 
-            $this->MultiCurl->start();
+            if ($errors !== []) {
+                $batchException = new TelegramBatchException($method, $results, $errors);
+                $this->lastError = $batchException;
 
-            $responses = [];
-
-            foreach ($requests as $request_key => $request) {
-                if (empty($request->rawResponse)) {
-                    $response = false;
-
-                    $error = [
-                        'method' => $method_name,
-                        'error_code' => !empty($request->errorCode) ? (int) $request->errorCode : null,
-                        'description' => !empty($request->errorMessage) ? (string) $request->errorMessage : 'Response is empty!',
-                        'parameters' => null,
-                        'raw_response' => null,
-                        'request_key' => $request_key,
-                    ];
-
-                    $this->record_error($error);
-
-                    if ($options['send_error']) {
-                        $this->dispatch_send_error("Response is empty!", $request->errorCode);
-                    }
-                } else {
-                    $raw_response = (string) $request->rawResponse;
-                    $response = $raw_response;
-
-                    if (!$this->dispatching_error) {
-                        $this->last_response = $raw_response;
-                    }
-
-                    $decoded_array = json_decode($raw_response, true);
-                    $is_api_error = !empty($request->error)
-                        || (is_array($decoded_array) && isset($decoded_array['ok']) && !$decoded_array['ok']);
-
-                    if ($is_api_error) {
-                        $error = [
-                            'method' => $method_name,
-                            'error_code' => is_array($decoded_array) && isset($decoded_array['error_code'])
-                                ? (int) $decoded_array['error_code']
-                                : (!empty($request->errorCode) ? (int) $request->errorCode : null),
-                            'description' => is_array($decoded_array) && isset($decoded_array['description'])
-                                ? (string) $decoded_array['description']
-                                : (!empty($request->errorMessage) ? (string) $request->errorMessage : $raw_response),
-                            'parameters' => is_array($decoded_array) && isset($decoded_array['parameters']) && is_array($decoded_array['parameters'])
-                                ? $decoded_array['parameters']
-                                : null,
-                            'raw_response' => $raw_response,
-                            'request_key' => $request_key,
-                        ];
-
-                        $this->record_error($error);
-
-                        if ($options['send_error']) {
-                            $error_message = !is_array($decoded_array)
-                                ? $raw_response
-                                : print_r($decoded_array, true);
-
-                            $this->dispatch_send_error($error_message);
-                        }
-                    }
-
-                    if ($options['return'] === 'response_array') {
-                        $response = $decoded_array;
-                    } elseif ($options['return'] === 'response_object') {
-                        $response = json_decode($raw_response);
-                    } elseif ($options['return'] === 'result_object') {
-                        $response_object = json_decode($raw_response);
-
-                        if (
-                            !is_object($response_object)
-                            || empty($response_object->ok)
-                            || !property_exists($response_object, 'result')
-                        ) {
-                            $response = false;
-                        } else {
-                            $response = $response_object->result;
-                        }
-                    } elseif ($options['return'] === 'result_array') {
-                        if (
-                            !is_array($decoded_array)
-                            || empty($decoded_array['ok'])
-                            || !array_key_exists('result', $decoded_array)
-                        ) {
-                            $response = false;
-                        } else {
-                            $response = $decoded_array['result'];
-                        }
-                    }
-                }
-
-                $responses[$request_key] = $response;
+                throw $batchException;
             }
 
-            if ($is_multi) {
-                return $responses;
-            } else {
-                return $responses[array_key_first($responses)];
-            }
-        } else {
-            if (!$is_multi) {
-                return $this->run_url_in_background($main_url, $this->normalize_parameters($parameters), null, $this->timeout);
-            } else {
-                $response = [];
-                foreach ($parameters as $key => $p) {
-                    $response[$key] = $this->run_url_in_background($main_url, $this->normalize_parameters($p), null, $this->timeout);
-                }
-                return $response;
-            }
-        }
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#replykeyboardmarkup
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function replyKeyboardMarkup(array $parameters): string
-    {
-        return self::encode_json($parameters);
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#inlinekeyboardmarkup
-     *
-     * Accepts either a full InlineKeyboardMarkup array (e.g. ['inline_keyboard' => [...], 'force_reply' => true])
-     * or an array of button rows directly.
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function inlineKeyboardMarkup(array $parameters): string
-    {
-        if (!array_key_exists('inline_keyboard', $parameters)) {
-            $parameters = ['inline_keyboard' => $parameters];
+            return $results;
         }
 
-        return self::encode_json($parameters);
-    }
+        /** @var array<int|string, array<string, mixed>> $normalizedRequests */
+        $normalizedRequests = [];
+        foreach ($requests as $key => $parameters) {
+            try {
+                $normalizedRequests[$key] = $this->normalizeParameters($method, $parameters);
+            } catch (TelegramTransportException $e) {
+                $this->recordError($e);
 
-    /**
-     * More information: https://core.telegram.org/bots/api#replykeyboardremove
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function replyKeyboardRemove(array $parameters = []): string
-    {
-        return self::encode_json(array_merge(['remove_keyboard' => true, 'selective' => false], $parameters));
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#forcereply
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function forceReply(array $parameters = []): string
-    {
-        return self::encode_json(array_merge(['force_reply' => true, 'selective' => false], $parameters));
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#replyparameters
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function replyParameters(array $parameters): string
-    {
-        return self::encode_json($parameters);
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#linkpreviewoptions
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function linkPreviewOptions(array $parameters = []): string
-    {
-        return self::encode_json($parameters);
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#linkpreviewoptions
-     *
-     * @return string
-     */
-    public static function disableLinkPreview(): string
-    {
-        return self::linkPreviewOptions(['is_disabled' => true]);
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#ephemeralmessageparameters
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function ephemeralMessageParameters(array $parameters): string
-    {
-        return self::encode_json($parameters);
-    }
-
-    /**
-     * More information: https://core.telegram.org/bots/api#inputrichmessage
-     *
-     * @param array $parameters
-     *
-     * @return string
-     */
-    public static function inputRichMessage(array $parameters): string
-    {
-        return self::encode_json($parameters);
-    }
-
-    /**
-     * @param array $data
-     *
-     * @return string
-     */
-    private static function encode_json(array $data): string
-    {
-        return (string) json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    }
-
-
-    /**
-     * @param string $error_message
-     * @param int|null $error_code
-     *
-     * @return bool
-     *
-     * @throws ErrorException
-     */
-    public function send_error(string $error_message, ?int $error_code = null): bool
-    {
-        if ($error_code !== null) {
-            $error_message .= "\nCode: {$error_code}";
-        }
-
-        $error_message = self::truncate_text($error_message, 4096);
-
-        if ($this->update_from_chat !== null) {
-            $this->sendMessage(["chat_id" => $this->update_from_chat, 'text' => $error_message], ['send_error' => false]);
-        } elseif ($this->update_from !== null) {
-            $this->sendMessage(["chat_id" => $this->update_from, 'text' => $error_message], ['send_error' => false]);
-        }
-
-        if ($this->ch_error_id !== null && $this->ch_error_id != $this->update_from_chat && $this->ch_error_id != $this->update_from) {
-            $this->sendMessage(["chat_id" => $this->ch_error_id, 'text' => $error_message], ['send_error' => false]);
-        }
-
-        return true;
-    }
-
-    /**
-     * Truncate text safely to a maximum character length.
-     *
-     * @param string $text
-     * @param int $max_length
-     *
-     * @return string
-     */
-    private static function truncate_text(string $text, int $max_length): string
-    {
-        if (function_exists('mb_strlen') && function_exists('mb_substr')) {
-            if (mb_strlen($text, 'UTF-8') <= $max_length) {
-                return $text;
-            }
-
-            return mb_substr($text, 0, $max_length, 'UTF-8');
-        }
-
-        if (strlen($text) <= $max_length) {
-            return $text;
-        }
-
-        return substr($text, 0, $max_length);
-    }
-
-    /**
-     * Determine whether $parameters represents a multi-request batch.
-     *
-     * @param array $parameters
-     * @param bool $explicit_multi
-     *
-     * @return bool
-     *
-     * @throws ErrorException
-     */
-    private function is_multi_request(array $parameters, bool $explicit_multi = false): bool
-    {
-        if ($explicit_multi) {
-            foreach ($parameters as $item) {
-                if (!is_array($item)) {
-                    throw new ErrorException("Invalid parameters.");
-                }
-            }
-
-            return true;
-        }
-
-        if (empty($parameters) || !$this->is_list_array($parameters)) {
-            return false;
-        }
-
-        foreach ($parameters as $item) {
-            if (!is_array($item)) {
-                return false;
+                throw $e;
             }
         }
 
-        return true;
-    }
-
-    /**
-     * PHP 7.4-compatible check for whether an array is a 0-indexed sequential list.
-     *
-     * @param array $array
-     *
-     * @return bool
-     */
-    private function is_list_array(array $array): bool
-    {
-        if (function_exists('array_is_list')) {
-            return array_is_list($array);
+        /** @var array<int|string, Curl> $queued */
+        $queued = [];
+        foreach ($normalizedRequests as $key => $normalized) {
+            $request = $this->multiCurl->addPost($mainUrl, $normalized);
+            assert($request instanceof Curl);
+            $queued[$key] = $request;
         }
 
-        $expected_key = 0;
-        foreach ($array as $key => $_) {
-            if ($key !== $expected_key) {
-                return false;
+        $this->multiCurl->start();
+
+        foreach ($queued as $key => $request) {
+            $rawResponse = $request->rawResponse;
+            if (is_string($rawResponse) && $rawResponse !== '') {
+                $this->lastResponse = $rawResponse;
             }
-            $expected_key++;
-        }
-
-        return true;
-    }
-
-    /**
-     * Normalize request parameters: drop null values and JSON-encode array values.
-     *
-     * @param array $parameters
-     *
-     * @return array
-     */
-    private function normalize_parameters(array $parameters): array
-    {
-        $normalized = [];
-
-        foreach ($parameters as $key => $value) {
-            if ($value === null) {
-                continue;
-            }
-
-            if (is_array($value)) {
-                $normalized[$key] = self::encode_json($value);
-            } else {
-                $normalized[$key] = $value;
-            }
-        }
-
-        return $normalized;
-    }
-
-    /**
-     * Build the full Bot API URL for a method.
-     *
-     * @param string $method_name
-     *
-     * @return string
-     */
-    private function build_method_url(string $method_name): string
-    {
-        $test_prefix = $this->test_environment ? '/test' : '';
-
-        return "{$this->api_url}/bot{$this->token}{$test_prefix}/{$method_name}";
-    }
-
-    /**
-     * Record the last error and invoke the registered onError callback without recursion.
-     *
-     * @param array $error
-     *
-     * @return void
-     */
-    private function record_error(array $error): void
-    {
-        if ($this->dispatching_error) {
-            return;
-        }
-
-        $this->last_error = $error;
-
-        if ($this->error_handler !== null) {
-            $this->dispatching_error = true;
 
             try {
-                ($this->error_handler)($error);
-            } finally {
-                $this->dispatching_error = false;
+                $results[$key] = $this->resolveCurlResponse($method, $request, $effectiveOptions->returnType);
+            } catch (TelegramException $e) {
+                $errors[$key] = $e;
+                $this->recordError($e);
             }
         }
+
+        if ($errors !== []) {
+            $batchException = new TelegramBatchException($method, $results, $errors);
+            $this->lastError = $batchException;
+
+            throw $batchException;
+        }
+
+        return $results;
     }
 
     /**
-     * Send an error message via Telegram without clobbering last_error/last_response or recursing.
+     * Build a ReplyKeyboardMarkup payload array.
      *
-     * @param string $error_message
-     * @param int|null $error_code
+     * @see https://core.telegram.org/bots/api#replykeyboardmarkup
      *
-     * @return void
+     * @param array<int, mixed> $keyboard
      *
-     * @throws ErrorException
+     * @return array<string, mixed>
      */
-    private function dispatch_send_error(string $error_message, ?int $error_code = null): void
-    {
-        if ($this->dispatching_error) {
-            return;
-        }
-
-        $this->dispatching_error = true;
-
-        try {
-            $this->send_error($error_message, $error_code);
-        } finally {
-            $this->dispatching_error = false;
-        }
-    }
-
-    /**
-     * Execute a fire-and-forget POST request in the background using a 0600 self-deleting curl config file.
-     *
-     * Avoids leaking bot tokens/payloads in process lists, bypasses shell argument length limits,
-     * preserves UTF-8 regardless of system locale, and detaches stdin/stdout/stderr cleanly.
-     *
-     * @param string $url
-     * @param array|null $parameters An associative array of parameters to pass to the url.
-     * @param array|null $headers
-     * @param int $timeout
-     *
-     * @return bool
-     */
-    private function run_url_in_background(string $url, ?array $parameters = null, ?array $headers = null, int $timeout = 60): bool
-    {
-        if (!function_exists('exec')) {
-            return false;
-        }
-
-        $timeout = max(1, $timeout);
-        $connect_timeout = min($this->connect_timeout, $timeout);
-
-        $config_lines = [
-            'silent',
-            'max-time = ' . $timeout,
-            'connect-timeout = ' . $connect_timeout,
-            'request = "POST"',
-            'url = "' . self::escape_curl_config_value($url) . '"',
-        ];
-
-        if ($this->proxy !== null) {
-            $proxy_url = $this->proxy;
-            if ($this->proxy_port !== null) {
-                $proxy_url .= ':' . $this->proxy_port;
-            }
-            $config_lines[] = 'proxy = "' . self::escape_curl_config_value($proxy_url) . '"';
-
-            if ($this->proxy_username !== null && $this->proxy_password !== null) {
-                $config_lines[] = 'proxy-user = "' . self::escape_curl_config_value($this->proxy_username . ':' . $this->proxy_password) . '"';
-            }
-        }
-
-        if (!empty($headers)) {
-            foreach ($headers as $header) {
-                if (!is_string($header)) {
-                    return false;
-                }
-
-                $config_lines[] = 'header = "' . self::escape_curl_config_value($header) . '"';
-            }
-        }
-
-        if (!empty($parameters)) {
-            foreach ($parameters as $key => $p) {
-                if ($p === null) {
-                    continue;
-                }
-
-                $key_str = (string) $key;
-
-                if (is_string($p) || is_numeric($p)) {
-                    $config_lines[] = 'form-string = "' . self::escape_curl_config_value($key_str . '=' . (string) $p) . '"';
-                } elseif (is_bool($p)) {
-                    $bool_value = $p ? 'true' : 'false';
-                    $config_lines[] = 'form-string = "' . self::escape_curl_config_value($key_str . '=' . $bool_value) . '"';
-                } elseif ($p instanceof CURLFile) {
-                    $file_spec = $key_str . '=@"' . self::escape_curl_form_quoted($p->getFilename()) . '"';
-
-                    if ($p->getPostFilename() !== '') {
-                        $file_spec .= ';filename="' . self::escape_curl_form_quoted($p->getPostFilename()) . '"';
-                    }
-
-                    if ($p->getMimeType() !== '') {
-                        $file_spec .= ';type=' . str_replace(["\r", "\n", ';'], '', $p->getMimeType());
-                    }
-
-                    $config_lines[] = 'form = "' . self::escape_curl_config_value($file_spec) . '"';
-                } else {
-                    return false;
-                }
-            }
-        }
-
-        $tmp_file = tempnam(sys_get_temp_dir(), 'tg_bg_');
-        if ($tmp_file === false) {
-            return false;
-        }
-
-        @chmod($tmp_file, 0600);
-
-        $written = file_put_contents($tmp_file, implode("\n", $config_lines) . "\n");
-        if ($written === false) {
-            @unlink($tmp_file);
-
-            return false;
-        }
-
-        $escaped_tmp = escapeshellarg($tmp_file);
-        $cmd = "sh -c 'curl --config \"\$1\" > /dev/null 2>&1; rm -f \"\$1\"' _ {$escaped_tmp} < /dev/null > /dev/null 2>&1 &";
-
-        $output = [];
-        $exit_code = 0;
-        exec($cmd, $output, $exit_code);
-
-        if ($exit_code !== 0) {
-            @unlink($tmp_file);
-
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Escape a value for placement inside double quotes in a curl --config file.
-     *
-     * @param string $value
-     *
-     * @return string
-     */
-    private static function escape_curl_config_value(string $value): string
-    {
-        return str_replace(
-            ['\\', '"', "\t", "\n", "\r", "\v"],
-            ['\\\\', '\\"', '\\t', '\\n', '\\r', '\\v'],
-            $value
+    public static function replyKeyboardMarkup(
+        array $keyboard,
+        ?bool $isPersistent = null,
+        ?bool $resizeKeyboard = null,
+        ?bool $oneTimeKeyboard = null,
+        ?string $inputFieldPlaceholder = null,
+        ?bool $selective = null,
+    ): array {
+        return array_filter(
+            [
+                'keyboard' => $keyboard,
+                'is_persistent' => $isPersistent,
+                'resize_keyboard' => $resizeKeyboard,
+                'one_time_keyboard' => $oneTimeKeyboard,
+                'input_field_placeholder' => $inputFieldPlaceholder,
+                'selective' => $selective,
+            ],
+            static fn(mixed $value): bool => $value !== null,
         );
     }
 
     /**
-     * Escape a value for placement inside double quotes within a curl --form directive.
+     * Build an InlineKeyboardMarkup payload array.
      *
-     * @param string $value
+     * @see https://core.telegram.org/bots/api#inlinekeyboardmarkup
      *
-     * @return string
+     * @param array<int, mixed> $inlineKeyboard
+     *
+     * @return array{inline_keyboard: array<int, mixed>}
      */
-    private static function escape_curl_form_quoted(string $value): string
+    public static function inlineKeyboardMarkup(array $inlineKeyboard): array
     {
-        return str_replace(
-            ['\\', '"', "\r", "\n"],
-            ['\\\\', '\\"', '', ''],
-            $value
+        return ['inline_keyboard' => $inlineKeyboard];
+    }
+
+    /**
+     * Build a ReplyKeyboardRemove payload array.
+     *
+     * @see https://core.telegram.org/bots/api#replykeyboardremove
+     *
+     * @return array<string, mixed>
+     */
+    public static function replyKeyboardRemove(?bool $selective = null): array
+    {
+        return array_filter(
+            [
+                'remove_keyboard' => true,
+                'selective' => $selective,
+            ],
+            static fn(mixed $value): bool => $value !== null,
         );
+    }
+
+    /**
+     * Build a ForceReply payload array.
+     *
+     * @see https://core.telegram.org/bots/api#forcereply
+     *
+     * @return array<string, mixed>
+     */
+    public static function forceReply(?string $inputFieldPlaceholder = null, ?bool $selective = null): array
+    {
+        return array_filter(
+            [
+                'force_reply' => true,
+                'input_field_placeholder' => $inputFieldPlaceholder,
+                'selective' => $selective,
+            ],
+            static fn(mixed $value): bool => $value !== null,
+        );
+    }
+
+    /**
+     * Build a ReplyParameters payload array.
+     *
+     * @see https://core.telegram.org/bots/api#replyparameters
+     *
+     * @param array<int, array<string, mixed>>|null $quoteEntities
+     *
+     * @return array<string, mixed>
+     */
+    public static function replyParameters(
+        int $messageId,
+        int|string|null $chatId = null,
+        ?bool $allowSendingWithoutReply = null,
+        ?string $quote = null,
+        ?string $quoteParseMode = null,
+        ?array $quoteEntities = null,
+        ?int $quotePosition = null,
+        ?int $checklistTaskId = null,
+    ): array {
+        return array_filter(
+            [
+                'message_id' => $messageId,
+                'chat_id' => $chatId,
+                'allow_sending_without_reply' => $allowSendingWithoutReply,
+                'quote' => $quote,
+                'quote_parse_mode' => $quoteParseMode,
+                'quote_entities' => $quoteEntities,
+                'quote_position' => $quotePosition,
+                'checklist_task_id' => $checklistTaskId,
+            ],
+            static fn(mixed $value): bool => $value !== null,
+        );
+    }
+
+    /**
+     * Build a LinkPreviewOptions payload array.
+     *
+     * @see https://core.telegram.org/bots/api#linkpreviewoptions
+     *
+     * @return array<string, mixed>
+     */
+    public static function linkPreviewOptions(
+        ?bool $isDisabled = null,
+        ?string $url = null,
+        ?bool $preferSmallMedia = null,
+        ?bool $preferLargeMedia = null,
+        ?bool $showAboveText = null,
+    ): array {
+        return array_filter(
+            [
+                'is_disabled' => $isDisabled,
+                'url' => $url,
+                'prefer_small_media' => $preferSmallMedia,
+                'prefer_large_media' => $preferLargeMedia,
+                'show_above_text' => $showAboveText,
+            ],
+            static fn(mixed $value): bool => $value !== null,
+        );
+    }
+
+    /**
+     * Build a LinkPreviewOptions payload array with link previews disabled.
+     *
+     * @see https://core.telegram.org/bots/api#linkpreviewoptions
+     *
+     * @return array<string, mixed>
+     */
+    public static function disableLinkPreview(): array
+    {
+        return self::linkPreviewOptions(isDisabled: true);
     }
 
     /**
@@ -4158,12 +3011,9 @@ class Telegram
      * When $ip is omitted, only $_SERVER['REMOTE_ADDR'] is used (never spoofable
      * forwarding headers such as HTTP_CLIENT_IP or HTTP_X_FORWARDED_FOR).
      *
-     * @param string|null $ip
-     * @param array $allowed_cidrs
-     *
-     * @return bool
+     * @param array<array-key, string> $allowedCidrs
      */
-    public static function isTelegramIp(?string $ip = null, array $allowed_cidrs = self::TELEGRAM_WEBHOOK_CIDRS): bool
+    public static function isTelegramIp(?string $ip = null, array $allowedCidrs = self::TELEGRAM_WEBHOOK_CIDRS): bool
     {
         if ($ip === null) {
             $ip = isset($_SERVER['REMOTE_ADDR']) && is_string($_SERVER['REMOTE_ADDR'])
@@ -4175,8 +3025,8 @@ class Telegram
             return false;
         }
 
-        foreach ($allowed_cidrs as $cidr) {
-            if (is_string($cidr) && self::ip_in_cidr($ip, $cidr)) {
+        foreach ($allowedCidrs as $cidr) {
+            if (self::ipInCidr($ip, $cidr)) {
                 return true;
             }
         }
@@ -4185,125 +3035,497 @@ class Telegram
     }
 
     /**
+     * Check whether an IP address belongs to any official Telegram server/crawler IPv4/IPv6 range.
+     *
+     * @param array<array-key, string> $allowedCidrs
+     */
+    public static function isTelegramCrawlerIp(?string $ip = null, array $allowedCidrs = self::TELEGRAM_CIDRS): bool
+    {
+        return self::isTelegramIp($ip, $allowedCidrs);
+    }
+
+    /**
      * Verify the X-Telegram-Bot-Api-Secret-Token header using a timing-safe comparison.
      *
-     * Fails closed (returns false) if $expected_token is empty.
-     *
-     * @param string $expected_token
-     * @param string|null $provided_token
-     *
-     * @return bool
+     * Fails closed (returns false) if $expectedToken is empty.
      */
-    public static function verifyWebhookSecretToken(string $expected_token, ?string $provided_token = null): bool
-    {
-        if ($expected_token === '') {
+    public static function verifyWebhookSecretToken(
+        #[SensitiveParameter]
+        string $expectedToken,
+        #[SensitiveParameter]
+        ?string $providedToken = null,
+    ): bool {
+        if ($expectedToken === '') {
             return false;
         }
 
-        if ($provided_token === null) {
-            $provided_token = isset($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])
+        if ($providedToken === null) {
+            $providedToken = isset($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])
                 && is_string($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])
                 ? $_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN']
                 : '';
         }
 
-        if ($provided_token === '') {
+        if ($providedToken === '') {
             return false;
         }
 
-        return hash_equals($expected_token, $provided_token);
+        return hash_equals($expectedToken, $providedToken);
     }
 
     /**
-     * Restrict access to requests originating from Telegram webhook IP ranges
-     * and optionally verify the X-Telegram-Bot-Api-Secret-Token header.
+     * Check whether the current/given request is a valid Telegram webhook request.
      *
-     * Trusts only $_SERVER['REMOTE_ADDR'] (restored by the web server when behind
-     * a reverse proxy/CDN such as Cloudflare) and terminates with HTTP 403 Forbidden
-     * on failure. Passing an empty string for $secret_token fails closed.
-     *
-     * @param string|null $secret_token Optional expected webhook secret token (null skips token check).
-     * @param array $allowed_cidrs Allowed CIDR ranges (defaults to official Telegram webhook CIDRs).
-     *
-     * @return void
+     * @param array<array-key, string> $allowedCidrs
      */
-    public static function limit_access_to_telegram_only(
-        ?string $secret_token = null,
-        array $allowed_cidrs = self::TELEGRAM_WEBHOOK_CIDRS
+    public static function isTelegramWebhook(
+        #[SensitiveParameter]
+        ?string $secretToken = null,
+        ?string $ip = null,
+        array $allowedCidrs = self::TELEGRAM_WEBHOOK_CIDRS,
+    ): bool {
+        if (!self::isTelegramIp($ip, $allowedCidrs)) {
+            return false;
+        }
+
+        if ($secretToken !== null && !self::verifyWebhookSecretToken($secretToken)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Assert that the current/given request originates from Telegram webhook IP ranges
+     * and optionally matches the X-Telegram-Bot-Api-Secret-Token header.
+     *
+     * @param array<array-key, string> $allowedCidrs
+     *
+     * @throws TelegramSecurityException
+     */
+    public static function assertTelegramWebhook(
+        #[SensitiveParameter]
+        ?string $secretToken = null,
+        ?string $ip = null,
+        array $allowedCidrs = self::TELEGRAM_WEBHOOK_CIDRS,
     ): void {
-        if (!self::isTelegramIp(null, $allowed_cidrs)) {
-            http_response_code(403);
-            die('Forbidden');
+        if (!self::isTelegramIp($ip, $allowedCidrs)) {
+            throw new TelegramSecurityException('Request IP address is not an allowed Telegram webhook IP.');
         }
 
-        if ($secret_token !== null && !self::verifyWebhookSecretToken($secret_token)) {
-            http_response_code(403);
-            die('Forbidden');
+        if ($secretToken !== null && !self::verifyWebhookSecretToken($secretToken)) {
+            throw new TelegramSecurityException('Invalid or missing Telegram webhook secret token.');
         }
     }
 
     /**
-     * Restrict access to requests originating from any official Telegram IPv4/IPv6 range
-     * (suitable for link-preview/attach redirects and Bot API media download endpoints).
+     * Assert that the current/given request originates from an official Telegram IPv4/IPv6 range.
      *
-     * Trusts only $_SERVER['REMOTE_ADDR'] and terminates with HTTP 403 Forbidden on failure.
+     * @param array<array-key, string> $allowedCidrs
      *
-     * @param array $allowed_cidrs Allowed CIDR ranges (defaults to all official Telegram CIDRs).
-     *
-     * @return void
+     * @throws TelegramSecurityException
      */
-    public static function limit_access_to_telegram_crawler(array $allowed_cidrs = self::TELEGRAM_CIDRS): void
+    public static function assertTelegramCrawler(?string $ip = null, array $allowedCidrs = self::TELEGRAM_CIDRS): void
     {
-        self::limit_access_to_telegram_only(null, $allowed_cidrs);
+        if (!self::isTelegramIp($ip, $allowedCidrs)) {
+            throw new TelegramSecurityException('Request IP address is not an allowed Telegram IP.');
+        }
+    }
+
+    /**
+     * Resolve and validate a completed Curl request into the requested return type.
+     *
+     * @throws TelegramApiException
+     * @throws TelegramTransportException
+     */
+    private function resolveCurlResponse(string $method, Curl $request, ReturnType $returnType): mixed
+    {
+        $rawResponse = $request->rawResponse;
+        $transportErrorCode = is_int($request->errorCode) ? $request->errorCode : 0;
+        $transportErrorMessage = is_string($request->errorMessage) && $request->errorMessage !== ''
+            ? $request->errorMessage
+            : null;
+
+        if (!is_string($rawResponse) || $rawResponse === '') {
+            throw new TelegramTransportException(
+                $transportErrorMessage ?? 'Empty response received from Telegram API.',
+                $method,
+                $transportErrorCode,
+                is_string($rawResponse) ? $rawResponse : null,
+            );
+        }
+
+        try {
+            $decodedArray = json_decode($rawResponse, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new TelegramTransportException(
+                $transportErrorMessage ?? ('Invalid JSON response from Telegram API: ' . $e->getMessage()),
+                $method,
+                $transportErrorCode,
+                $rawResponse,
+                $e,
+            );
+        }
+
+        if (!is_array($decodedArray)) {
+            throw new TelegramTransportException(
+                $transportErrorMessage ?? 'Unexpected non-object JSON response from Telegram API.',
+                $method,
+                $transportErrorCode,
+                $rawResponse,
+            );
+        }
+
+        /** @var array<string, mixed> $decodedArray */
+        $ok = $decodedArray['ok'] ?? null;
+
+        if ($ok === false) {
+            $description = isset($decodedArray['description']) && is_string($decodedArray['description'])
+                ? $decodedArray['description']
+                : ($transportErrorMessage ?? $rawResponse);
+
+            $apiErrorCode = isset($decodedArray['error_code']) && is_int($decodedArray['error_code'])
+                ? $decodedArray['error_code']
+                : $transportErrorCode;
+
+            /** @var array<string, mixed>|null $responseParameters */
+            $responseParameters = isset($decodedArray['parameters']) && is_array($decodedArray['parameters'])
+                ? $decodedArray['parameters']
+                : null;
+
+            throw new TelegramApiException(
+                $description,
+                $method,
+                $apiErrorCode,
+                $responseParameters,
+                $rawResponse,
+                $decodedArray,
+            );
+        }
+
+        if ($ok !== true) {
+            throw new TelegramTransportException(
+                $transportErrorMessage ?? 'Unexpected Telegram API response missing ok=true.',
+                $method,
+                $transportErrorCode,
+                $rawResponse,
+            );
+        }
+
+        return match ($returnType) {
+            ReturnType::ResultArray => $decodedArray['result'] ?? null,
+            ReturnType::ResultObject => $this->decodeResultObject($rawResponse),
+            ReturnType::RawResponse => $rawResponse,
+            ReturnType::ResponseArray => $decodedArray,
+            ReturnType::ResponseObject => json_decode($rawResponse, false, 512, JSON_THROW_ON_ERROR),
+        };
+    }
+
+    /**
+     * Decode the raw JSON response as an object and return its result property (or null).
+     *
+     * @throws JsonException
+     */
+    private function decodeResultObject(string $rawResponse): mixed
+    {
+        $decodedObject = json_decode($rawResponse, false, 512, JSON_THROW_ON_ERROR);
+
+        return is_object($decodedObject) && property_exists($decodedObject, 'result')
+            ? $decodedObject->result
+            : null;
+    }
+
+    /**
+     * Encode an array payload as JSON with strict error checking.
+     *
+     * @param array<array-key, mixed> $data
+     *
+     * @throws TelegramTransportException
+     */
+    private function encodeJson(string $method, array $data): string
+    {
+        try {
+            return json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        } catch (JsonException $e) {
+            throw new TelegramTransportException(
+                'Failed to JSON-encode request parameters: ' . $e->getMessage(),
+                $method,
+                0,
+                null,
+                $e,
+            );
+        }
+    }
+
+    /**
+     * Normalize request parameters: drop null values, JSON-encode array values,
+     * and stringify booleans ('true'/'false') consistently across request modes.
+     *
+     * @param array<string, mixed> $parameters
+     *
+     * @return array<string, mixed>
+     *
+     * @throws TelegramTransportException
+     */
+    private function normalizeParameters(string $method, array $parameters): array
+    {
+        $normalized = [];
+
+        foreach ($parameters as $key => $value) {
+            if ($value === null) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                $normalized[$key] = $this->encodeJson($method, $value);
+            } elseif (is_bool($value)) {
+                $normalized[$key] = $value ? 'true' : 'false';
+            } else {
+                $normalized[$key] = $value;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Build the full Bot API URL for a method.
+     */
+    private function buildMethodUrl(string $method): string
+    {
+        $testPrefix = $this->testEnvironment ? '/test' : '';
+
+        return "{$this->apiUrl}/bot{$this->token}{$testPrefix}/{$method}";
+    }
+
+    /**
+     * Record the last error and invoke the registered onError callback.
+     */
+    private function recordError(TelegramException $error): void
+    {
+        $this->lastError = $error;
+
+        if ($this->errorHandler !== null) {
+            ($this->errorHandler)($error);
+        }
+    }
+
+    /**
+     * Execute a fire-and-forget POST request in the background using a 0600 self-deleting curl config file.
+     *
+     * Avoids leaking bot tokens/payloads in process lists, bypasses shell argument length limits,
+     * preserves UTF-8 regardless of system locale, and detaches stdin/stdout/stderr cleanly.
+     *
+     * @param array<string, mixed> $parameters
+     *
+     * @throws TelegramTransportException
+     */
+    private function runUrlInBackground(string $method, string $url, array $parameters, int $timeout = 60): void
+    {
+        if (!function_exists('exec')) {
+            throw new TelegramTransportException('Cannot run background request: exec() is disabled.', $method);
+        }
+
+        $timeout = max(1, $timeout);
+        $connectTimeout = min($this->connectTimeout, $timeout);
+
+        $configLines = [
+            'silent',
+            'max-time = ' . $timeout,
+            'connect-timeout = ' . $connectTimeout,
+            'request = "POST"',
+            'url = "' . self::escapeCurlConfigValue($url) . '"',
+        ];
+
+        if ($this->proxy !== null) {
+            $proxyUrl = self::buildBackgroundProxyUrl($this->proxy, $this->proxyPort);
+            $configLines[] = 'proxy = "' . self::escapeCurlConfigValue($proxyUrl) . '"';
+
+            if ($this->proxyUsername !== null) {
+                $proxyUser = $this->proxyPassword !== null
+                    ? $this->proxyUsername . ':' . $this->proxyPassword
+                    : $this->proxyUsername;
+                $configLines[] = 'proxy-user = "' . self::escapeCurlConfigValue($proxyUser) . '"';
+            }
+        }
+
+        foreach ($parameters as $key => $value) {
+            if ($value === null) {
+                continue;
+            }
+
+            if (is_string($value) || is_int($value) || is_float($value)) {
+                $configLines[] = 'form-string = "' . self::escapeCurlConfigValue($key . '=' . (string) $value) . '"';
+            } elseif (is_bool($value)) {
+                $boolValue = $value ? 'true' : 'false';
+                $configLines[] = 'form-string = "' . self::escapeCurlConfigValue($key . '=' . $boolValue) . '"';
+            } elseif ($value instanceof CURLFile) {
+                $fileSpec = $key . '=@"' . self::escapeCurlFormQuoted($value->getFilename()) . '"';
+
+                if ($value->getPostFilename() !== '') {
+                    $fileSpec .= ';filename="' . self::escapeCurlFormQuoted($value->getPostFilename()) . '"';
+                }
+
+                if ($value->getMimeType() !== '') {
+                    $fileSpec .= ';type=' . str_replace(["\r", "\n", ';'], '', $value->getMimeType());
+                }
+
+                $configLines[] = 'form = "' . self::escapeCurlConfigValue($fileSpec) . '"';
+            } else {
+                throw new TelegramTransportException(
+                    sprintf("Unsupported parameter type '%s' for background request parameter '%s'.", get_debug_type($value), $key),
+                    $method,
+                );
+            }
+        }
+
+        $tmpFile = tempnam(sys_get_temp_dir(), 'tg_bg_');
+        if ($tmpFile === false) {
+            throw new TelegramTransportException('Failed to create temporary curl config file for background request.', $method);
+        }
+
+        @chmod($tmpFile, 0600);
+
+        $written = file_put_contents($tmpFile, implode("\n", $configLines) . "\n");
+        if ($written === false) {
+            @unlink($tmpFile);
+
+            throw new TelegramTransportException('Failed to write temporary curl config file for background request.', $method);
+        }
+
+        $escapedTmp = escapeshellarg($tmpFile);
+        $cmd = "sh -c 'curl --config \"\$1\" > /dev/null 2>&1; rm -f \"\$1\"' _ {$escapedTmp} < /dev/null > /dev/null 2>&1 &";
+
+        $output = [];
+        $exitCode = 0;
+        exec($cmd, $output, $exitCode);
+
+        if ($exitCode !== 0) {
+            @unlink($tmpFile);
+
+            throw new TelegramTransportException("Background curl command failed to launch with exit code {$exitCode}.", $method, $exitCode);
+        }
+    }
+
+    /**
+     * Build a proxy URL string for curl --config, handling IPv6 literals and existing ports.
+     */
+    private static function buildBackgroundProxyUrl(string $proxy, ?int $port): string
+    {
+        if ($port === null) {
+            if (filter_var($proxy, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+                return '[' . $proxy . ']';
+            }
+
+            return $proxy;
+        }
+
+        if (filter_var($proxy, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return '[' . $proxy . ']:' . $port;
+        }
+
+        if (str_contains($proxy, '://')) {
+            $parsedPort = parse_url($proxy, PHP_URL_PORT);
+
+            return $parsedPort !== null ? $proxy : rtrim($proxy, '/') . ':' . $port;
+        }
+
+        if (str_starts_with($proxy, '[')) {
+            return preg_match('/^\[[^\]]+\]:\d+$/', $proxy) === 1 ? $proxy : $proxy . ':' . $port;
+        }
+
+        if (preg_match('/:\d+$/', $proxy) === 1) {
+            return $proxy;
+        }
+
+        return $proxy . ':' . $port;
+    }
+
+    /**
+     * Escape a value for placement inside double quotes in a curl --config file.
+     */
+    private static function escapeCurlConfigValue(string $value): string
+    {
+        return str_replace(
+            ['\\', '"', "\t", "\n", "\r", "\v"],
+            ['\\\\', '\\"', '\\t', '\\n', '\\r', '\\v'],
+            $value,
+        );
+    }
+
+    /**
+     * Escape a value for placement inside double quotes within a curl --form directive.
+     */
+    private static function escapeCurlFormQuoted(string $value): string
+    {
+        return str_replace(
+            ['\\', '"', "\r", "\n"],
+            ['\\\\', '\\"', '', ''],
+            $value,
+        );
+    }
+
+    /**
+     * Extract an integer value from a nested array path with strict int validation.
+     *
+     * @param array<array-key, mixed> $data
+     * @param array<int, string> $path
+     */
+    private static function extractInt(array $data, array $path): ?int
+    {
+        $current = $data;
+        foreach ($path as $segment) {
+            if (!is_array($current) || !array_key_exists($segment, $current)) {
+                return null;
+            }
+            $current = $current[$segment];
+        }
+
+        return is_int($current) ? $current : null;
     }
 
     /**
      * Check whether an IP address (IPv4 or IPv6) falls within a CIDR block or matches a single IP.
-     *
-     * @param string $ip
-     * @param string $cidr
-     *
-     * @return bool
      */
-    private static function ip_in_cidr(string $ip, string $cidr): bool
+    private static function ipInCidr(string $ip, string $cidr): bool
     {
-        if (strpos($cidr, '/') !== false) {
-            [$subnet, $prefix_str] = explode('/', $cidr, 2);
-            if (preg_match('/^\d+$/', $prefix_str) !== 1) {
+        if (str_contains($cidr, '/')) {
+            [$subnet, $prefixStr] = explode('/', $cidr, 2);
+            if (preg_match('/^\d+$/', $prefixStr) !== 1) {
                 return false;
             }
-            $prefix_length = (int) $prefix_str;
+            $prefixLength = (int) $prefixStr;
         } else {
             $subnet = $cidr;
-            $prefix_length = null;
+            $prefixLength = null;
         }
 
-        $ip_bin = @inet_pton($ip);
-        $subnet_bin = @inet_pton($subnet);
+        $ipBin = @inet_pton($ip);
+        $subnetBin = @inet_pton($subnet);
 
-        if ($ip_bin === false || $subnet_bin === false || strlen($ip_bin) !== strlen($subnet_bin)) {
+        if ($ipBin === false || $subnetBin === false || strlen($ipBin) !== strlen($subnetBin)) {
             return false;
         }
 
-        $max_bits = strlen($ip_bin) * 8;
-        if ($prefix_length === null) {
-            $prefix_length = $max_bits;
+        $maxBits = strlen($ipBin) * 8;
+        if ($prefixLength === null) {
+            $prefixLength = $maxBits;
         }
 
-        if ($prefix_length < 0 || $prefix_length > $max_bits) {
+        if ($prefixLength < 0 || $prefixLength > $maxBits) {
             return false;
         }
 
-        $full_bytes = intdiv($prefix_length, 8);
-        $remaining_bits = $prefix_length % 8;
+        $fullBytes = intdiv($prefixLength, 8);
+        $remainingBits = $prefixLength % 8;
 
-        if ($full_bytes > 0 && substr($ip_bin, 0, $full_bytes) !== substr($subnet_bin, 0, $full_bytes)) {
+        if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
             return false;
         }
 
-        if ($remaining_bits > 0) {
-            $mask = (0xFF << (8 - $remaining_bits)) & 0xFF;
-            if ((ord($ip_bin[$full_bytes]) & $mask) !== (ord($subnet_bin[$full_bytes]) & $mask)) {
+        if ($remainingBits > 0) {
+            $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
+            if ((ord($ipBin[$fullBytes]) & $mask) !== (ord($subnetBin[$fullBytes]) & $mask)) {
                 return false;
             }
         }

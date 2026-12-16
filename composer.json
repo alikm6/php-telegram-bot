@@ -9,30 +9,38 @@
   ],
   "authors": [],
   "require": {
-    "php": "^7.4||^8.0",
+    "php": "^8.3",
     "ext-curl": "*",
     "ext-json": "*",
-    "php-curl-class/php-curl-class": "9.*"
+    "php-curl-class/php-curl-class": "^13.0"
   },
   "require-dev": {
     "laravel/pint": "^1.32",
     "php-parallel-lint/php-parallel-lint": "^1.4",
-    "phpstan/phpstan": "^2.4"
+    "phpstan/phpstan": "^2.4",
+    "phpunit/phpunit": "^11.5"
   },
   "autoload": {
     "psr-4": {
       "TelegramBot\\": "src"
     }
   },
+  "autoload-dev": {
+    "psr-4": {
+      "TelegramBot\\Tests\\": "tests/"
+    }
+  },
   "scripts": {
-    "lint": "parallel-lint src",
+    "lint": "parallel-lint src tests",
     "analyse": "phpstan analyse -c phpstan.neon --memory-limit=256M",
     "format": "pint --config=pint.json",
     "format:check": "pint --config=pint.json --test",
+    "test": "phpunit",
     "check": [
       "@lint",
       "@analyse",
-      "@format:check"
+      "@format:check",
+      "@test"
     ]
   }
 }
